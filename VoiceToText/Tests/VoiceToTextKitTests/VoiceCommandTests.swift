@@ -74,6 +74,11 @@ import Testing
         #expect(VoiceMatcher.trim(text, stop: stop) == "To finish you say stop dictation and it pastes what you said before that, all of it.")
     }
 
+    @Test func trimCutsAtTheLastStopPhraseNotAnEarlierOneInTheOtherLanguage() {
+        let stop = phrases.stop
+        #expect(VoiceMatcher.trim("Decimos terminar dictado y luego stop dictation", stop: stop) == "Decimos terminar dictado y luego")
+    }
+
     @Test func trimFindsThePhraseTheDictationModelSpelledAnotherWay() {
         let stop = phrases.stop
         #expect(VoiceMatcher.trim("Send it today. Stop dictations.", stop: stop) == "Send it today.")
@@ -203,6 +208,16 @@ import Testing
         _ = Self.feed(&detector, Self.tone(1))
         detector.reset()
         #expect(Self.feed(&detector, Self.quiet(1)).isEmpty)
+    }
+
+    @Test func digitalSilenceDoesNotMakeTheRoomSpeech() {
+        var detector = UtteranceDetector()
+        let room: Float = 0.004
+        // Exact zeros (a muted input, a device switch) used to pin the noise at zero.
+        _ = Self.feed(&detector, Self.quiet(1))
+        #expect(Self.feed(&detector, Self.quiet(15, level: room)).isEmpty)
+        let found = Self.feed(&detector, Self.tone(1, level: 0.1) + Self.quiet(1, level: room))
+        #expect(found.count == 1 && found.first?.isWhole == true)
     }
 
     @Test func hoursOfAudioKeepOnlyTheLastSeconds() {

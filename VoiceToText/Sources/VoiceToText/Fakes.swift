@@ -153,18 +153,20 @@ nonisolated final class FakeVoiceMic: VoiceAudioSource, @unchecked Sendable {
     var failure: Error?
     /// How many times it was opened.
     private(set) var opens = 0
-    private let onAudio = Mutex<(@Sendable ([Float]) -> Void)?>(nil)
+    // A lock around a plain var: a closure read out of a Mutex thousands of times overflowed the stack.
+    private let lock = NSLock()
+    private var onAudio: (@Sendable ([Float]) -> Void)?
 
-    var isOpen: Bool { onAudio.withLock { $0 != nil } }
+    var isOpen: Bool { lock.withLock { onAudio != nil } }
 
     func listen(onAudio: @escaping @Sendable ([Float]) -> Void) async throws {
         if let failure { throw failure }
         opens += 1
-        self.onAudio.withLock { $0 = onAudio }
+        lock.withLock { self.onAudio = onAudio }
     }
 
     func hush() async {
-        onAudio.withLock { $0 = nil }
+        lock.withLock { onAudio = nil }
     }
 
     /// Speaks 16 kHz samples into the open microphone, 100 ms at a time, then a
@@ -174,7 +176,7 @@ nonisolated final class FakeVoiceMic: VoiceAudioSource, @unchecked Sendable {
         let step = WAV.rate / 10
         let audio = samples + [Float](repeating: 0, count: WAV.rate)
         for start in stride(from: 0, to: audio.count, by: step) {
-            guard let onAudio = onAudio.withLock({ $0 }) else { return false }
+            guard let onAudio = lock.withLock({ self.onAudio }) else { return false }
             onAudio(Array(audio[start ..< min(start + step, audio.count)]))
             if realTime { try? await Task.sleep(for: .milliseconds(100)) }
         }

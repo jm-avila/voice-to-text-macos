@@ -138,7 +138,8 @@ public enum VoiceMatcher {
             let earliest = max(0, tokens.count - wanted.count - tailWords)
             for start in stride(from: tokens.count - wanted.count, through: earliest, by: -1)
             where tokens[start ..< start + wanted.count].map(\.word) == wanted {
-                if start < cut ?? .max { cut = start }
+                // The latest one: a phrase said earlier in the other language is dictated text.
+                if start > cut ?? -1 { cut = start }
                 break
             }
         }

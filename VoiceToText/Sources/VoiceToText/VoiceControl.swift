@@ -238,7 +238,9 @@ final class VoiceControl {
             await self.closeIdle()
             self.ear.set(self.isReady ? .tail : .off)
         }.value
-        return ear.mode == .tail
+        // Wired whenever the mode is on, ready or not: the ear drops audio while off and hears
+        // the stop phrase once the speech model is ready mid-dictation. Off, the recorder is untouched.
+        return isEnabled
     }
 
     /// The recorder closed (stopped, canceled, or failed to open): listen idle again.

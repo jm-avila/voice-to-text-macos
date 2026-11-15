@@ -22,6 +22,9 @@ public struct UtteranceDetector: Sendable {
     public static let frame = WAV.rate / 50
     /// Quieter than this (-52 dBFS) is never speech, however quiet the room.
     static let quietest: Float = 0.0025
+    /// Quieter than this (-66 dBFS) is digital silence (a muted input, a device switch):
+    /// it says nothing about the room, so the noise is not followed down to it.
+    static let digitalSilence: Float = 0.0005
     /// Speech is this many times the room's noise.
     static let overNoise: Float = 3.5
     /// The first guess at the room's noise is never above this (-40 dBFS): the
@@ -69,7 +72,8 @@ public struct UtteranceDetector: Sendable {
             let room = noise ?? min(level, Self.loudestRoom)
             let isSpeech = level > max(Self.quietest, room * Self.overNoise)
             // Down at once, up slowly (twice as loud after 9 s): a pause between words resets it.
-            noise = min(level, room * 1.0015)
+            // Digital silence would pin it near zero, and the room would then count as speech for many seconds.
+            if level >= Self.digitalSilence { noise = min(level, room * 1.0015) }
             if isSpeech {
                 run += 1
                 if began == nil, run >= 2 {
