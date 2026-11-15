@@ -15,7 +15,7 @@ public struct VoicePhrases: Codable, Equatable, Sendable {
     /// Two words each, with "dictation"/"dictado": rare as a whole sentence, and
     /// rare at the end of one, so normal speech does not set them off.
     public static let standard = VoicePhrases(start: ["start dictation", "empezar dictado"],
-                                              stop: ["stop dictation", "terminar dictado"],
+                                              stop: ["stop dictation", "terminar dictado", "termina el dictado"],
                                               cancel: ["cancel dictation", "cancelar dictado"])
 
     public init(start: [String], stop: [String], cancel: [String]) {

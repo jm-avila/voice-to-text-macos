@@ -230,7 +230,7 @@ Off by default. Turn on **Settings › Voice Commands** (or Menu › Voice Comma
 | Say | It does | Default phrases |
 |---|---|---|
 | Start | Starts a dictation, as the shortcut does (Tink, the pill, the menu bar) | "start dictation", "empezar dictado" |
-| Stop | Stops, transcribes and pastes. The phrase and anything after it are left out of the text | "stop dictation", "terminar dictado" |
+| Stop | Stops, transcribes and pastes. The phrase and anything after it are left out of the text | "stop dictation", "terminar dictado", "termina el dictado" |
 | Cancel | Throws the recording away | "cancel dictation", "cancelar dictado" |
 
 - **Start** must be said alone, after a pause: "I told him to start dictation tomorrow" starts nothing.
