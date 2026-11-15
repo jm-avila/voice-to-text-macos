@@ -127,7 +127,7 @@ for i in {1..1200}; do [[ $(json "$("$cli" status --json)" "d['parakeetLoaded']"
 # Normal speech with the words in it, and a near miss: nothing starts.
 for name in normal-en normal-es near-en; do
   heard=$("$cli" voice hear "$work/$name.m4a" --json)
-  [[ $(json "$heard" "d['checked']") == 1 && $(json "$heard" "d['state']") == idle && $(json "$heard" "'lastCommand' in d") == False ]] \
+  [[ $(json "$heard" "d['checked']") == 1 && $(json "$heard" "d['state']") == idle && $(json "$heard" "'command' in d") == False ]] \
     && pass "S-020 $name is recognized and starts nothing" || fail "S-020 $name ($heard)"
 done
 
@@ -136,8 +136,8 @@ dictate() {   # dictate <start clip> <mic clip> <kept word> <command word>...
   local start=$1 clip=$2 kept=$3; shift 3
   mic $clip
   local heard=$("$cli" voice hear "$work/$start.m4a" --json)
-  if [[ $(json "$heard" "d['lastCommand']['command']") == start ]] && wait_state recording 5; then
-    pass "S-020 $start starts a dictation (heard \"$(json "$heard" "d['lastCommand']['text']")\")"
+  if [[ $(json "$heard" "d['command']['command']") == start ]] && wait_state recording 5; then
+    pass "S-020 $start starts a dictation (heard \"$(json "$heard" "d['command']['text']")\")"
   else
     fail "S-020 $start ($heard)"; "$cli" cancel --json >/dev/null; return
   fi

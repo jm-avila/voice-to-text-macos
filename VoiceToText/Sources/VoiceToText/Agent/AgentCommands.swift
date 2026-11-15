@@ -95,12 +95,14 @@ enum AgentCommands {
             guard mic.isOpen else { throw AgentError.invalid("a dictation is running: its audio comes from APP_FAKE_MIC") }
             let samples = try FileRecorder.read(URL(fileURLWithPath: path))
             let before = services.voice.checked
+            let began = Date.now
             let played = await mic.play(samples)
             // The pause after it ends the utterance; the recognizer takes a moment more.
             for _ in 0 ..< 20 where played && services.voice.checked == before { try? await Task.sleep(for: .milliseconds(50)) }
             var reply: JSONObject = ["seconds": (Double(samples.count) / Double(WAV.rate) * 10).rounded() / 10, "played": played,
                                      "checked": services.voice.checked - before, "state": services.dictation.state.name]
-            if let command = services.voice.lastCommand, services.voice.checked > before { reply["lastCommand"] = Self.voiceCommand(command) }
+            // Only a command this file set off: an older one is in `vtt status`.
+            if let command = services.voice.lastCommand, command.date >= began { reply["command"] = Self.voiceCommand(command) }
             return reply
         },
         AgentCommand(name: "settings update", summary: "Change the model, the language, the sounds, the menu bar icon, or voice commands. Only the options you give change.",

@@ -320,7 +320,11 @@ final class VoiceControl {
         }
         if source.usesMicrophone {
             // Turning voice commands on is what asks.
-            if permissions.microphone == .notAsked { _ = await permissions.requestMicrophone() }
+            if permissions.microphone == .notAsked {
+                // While macOS asks, it says what it waits for.
+                set(.needsMicrophone)
+                _ = await permissions.requestMicrophone()
+            }
             guard permissions.microphone == .granted else {
                 await stop(.needsMicrophone)
                 return
