@@ -145,8 +145,13 @@ private final class Job {
     var stream: StreamingTranscription?
     /// The recorder finishing the file at key-up. A cancel makes the next start (and Retry) wait for it.
     var stopping: Task<TimeInterval, Never>?
+    /// Stopped by voice: the stop phrases to take out of the text.
+    let trimming: [String]?
 
-    init(_ source: Retryable) { self.source = source }
+    init(_ source: Retryable, trimming: [String]? = nil) {
+        self.source = source
+        self.trimming = trimming
+    }
 }
 
 /// Where a dictation is. Each case holds what only it has, so a stream with no
@@ -216,6 +221,8 @@ final class Dictation {
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     /// The recorder still closing after a cancel or a dropped early mic. The next start waits for it.
     @ObservationIgnored private var canceling: Task<Void, Never>?
+    /// The kept recording was stopped by voice: Retry takes the stop phrase out too.
+    @ObservationIgnored private var keptTrimming: [String]?
 
     init(store: Store, recorder: AudioRecording, transcriber: Transcribing, streamer: ChunkTranscribing? = nil,
          sampler: SampleTranscribing? = nil, paster: Paster) {
@@ -271,6 +278,24 @@ final class Dictation {
             if !blocked() { try? await start(adoptingEarly: true) } else { await dropEarly()?.value }
         case .recording: _ = try? await stop(paste: true)
         case .starting, .transcribing: break
+        }
+    }
+
+    /// A spoken command (voice command mode), checked against the same table as
+    /// the shortcut: start when idle, stop and paste while recording (without the
+    /// stop phrase), cancel while there is something to cancel. True when it did it.
+    func hear(_ command: VoiceCommand) async -> Bool {
+        switch command {
+        case .start:
+            // Not while a held shortcut opens the mic: that press is already starting one.
+            guard case .idle = phase, allows(.start), !blocked() else { return false }
+            return (try? await start()) != nil
+        case .stop:
+            guard allows(.stop) else { return false }
+            return (try? await stop(paste: true, trimming: settings.voicePhrases.stop)) != nil
+        case .cancel:
+            guard allows(.cancel) else { return false }
+            return await cancel()
         }
     }
 
@@ -363,14 +388,16 @@ final class Dictation {
 
     /// Stops, transcribes, and saves to history. `paste` puts the text in
     /// the front app (the hotkey); the CLI only wants the text back.
-    func stop(paste: Bool) async throws -> String {
+    /// `trimming`: stopped by voice, so the text ends with one of these phrases, which goes.
+    func stop(paste: Bool, trimming: [String]? = nil) async throws -> String {
         guard case .recording(let mic, _) = phase else { throw DictationError.notRecording }
         // The cue plays on the press: capture ends right after it.
         if settings.sounds { sounds.play(.stop) }
         let keyUp = ContinuousClock.now
         lastStreamed = false
         lastInMemory = false
-        let job = Job(.recording)
+        keptTrimming = trimming
+        let job = Job(.recording, trimming: trimming)
         job.stream = mic.stream
         update(.transcribing(job))
         // After the recorder stopped: every sample is in the stream and the file is finished.
@@ -401,7 +428,7 @@ final class Dictation {
             dropEarly()
             // A cancel during key-up: the file may still be finishing.
             await canceling?.value
-            let job = Job(.recording)
+            let job = Job(.recording, trimming: keptTrimming)
             update(.transcribing(job))
             return try await transcribeRecording(job, paste: paste, since: .now)
         }
@@ -498,7 +525,7 @@ final class Dictation {
     /// file when there was neither or they failed.
     private func transcribeRecording(_ job: Job, paste: Bool, samples: [Float]? = nil,
                                      since start: ContinuousClock.Instant) async throws -> String {
-        let text: String
+        var text: String
         // Kept here until it is known this job was not canceled: a late one must not change the next one's numbers.
         var streamed = false, inMemory = false
         do {
@@ -521,6 +548,8 @@ final class Dictation {
             throw error
         }
         guard isCurrent(job) else { throw DictationError.canceled }
+        // Stopped by voice: the command is not part of what was dictated.
+        if let phrases = job.trimming { text = VoiceMatcher.trim(text, stop: phrases) }
         lastLatency = start.duration(to: .now)
         lastStreamed = streamed
         lastInMemory = inMemory

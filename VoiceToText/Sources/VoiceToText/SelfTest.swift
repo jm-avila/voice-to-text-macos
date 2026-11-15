@@ -36,7 +36,7 @@ enum SelfTest {
 
     private static func run(_ services: Services) async {
         let dictation = services.dictation
-        guard let recorder = dictation.recorder as? FakeRecorder,
+        guard let recorder = dictation.recorder.base as? FakeRecorder,
               let transcriber = dictation.transcriber as? FakeTranscriber else {
             check("the self-test runs with the fake mic and transcriber", false)
             return
@@ -625,6 +625,188 @@ enum SelfTest {
         icon.menuNeedsUpdate(languages)
         check("S-015 another language from Settings shows too, ticked", languageItem(SettingsView.languageName("fr"))?.state == .on)
         dictation.settings = DictationSettings()
+
+        // S-020 Voice command mode: off unless turned on; one phrase starts, another stops, and neither is in the text.
+        let voice = services.voice
+        if let ears = voice.source as? FakeVoiceMic, let recognizer = voice.recognizer as? FakeRecognizer {
+            let said = FakeVoiceMic.speech(seconds: 1)
+            let pause = [Float](repeating: 0, count: WAV.rate)
+            func voiceStatus() async -> JSONObject? { result(await agent("status"))?["voice"] as? JSONObject }
+            recorder.startDelay = .milliseconds(50)
+            recorder.failure = nil
+            transcriber.delay = .milliseconds(50)
+            check("S-020 voice commands are off by default, and the microphone is left alone",
+                  !voice.isEnabled && voice.status == .off && !ears.isOpen && ears.opens == 0)
+            let offCommand = await voice.hear("Start dictation")
+            check("S-020 while off, a phrase does nothing", offCommand == nil && dictation.state == .idle)
+            recognizer.prepareDelay = .milliseconds(300)
+            dictation.settings.voiceCommands = true
+            await wait(0.1)
+            check("S-020 turning it on gets the speech model first", voice.status == .preparing && !ears.isOpen)
+            await wait(0.5)
+            check("S-020 then it listens, with the idle microphone open", voice.status == .listening && ears.isOpen
+                    && voice.locales == ["en-US"] && recognizer.prepared == [["en-US"]])
+            check("S-020 the switch is saved", Store(directory: store.directory).loadSettings().voiceCommands)
+            var reported = await voiceStatus()
+            check("S-020 status shows it on, listening, its permission and its phrases",
+                  reported?["enabled"] as? Bool == true && reported?["listening"] as? Bool == true
+                    && reported?["status"] as? String == "listening" && reported?["permission"] as? String == "notNeeded"
+                    && (reported?["phrases"] as? JSONObject)?["stop"] as? [String] == VoicePhrases.standard.stop)
+            let voiceMenu = NSMenu()
+            icon.menuNeedsUpdate(voiceMenu)
+            let voiceItem = voiceMenu.items.first { $0.title == "Voice Commands" }
+            check("S-020 the menu ticks Voice Commands and lists the phrases",
+                  voiceItem?.state == .on && voiceItem?.toolTip?.contains("empezar dictado") == true)
+
+            // Idle: only the phrase alone, after a pause.
+            recognizer.reply = "I told him to start dictation tomorrow."
+            _ = await ears.play(said, realTime: false)
+            await wait(0.2)
+            check("S-020 normal speech with the words in it starts nothing",
+                  voice.checked == 1 && voice.lastCommand == nil && dictation.state == .idle)
+            let clips = recognizer.clips.count
+            _ = await ears.play(FakeVoiceMic.speech(seconds: 6), realTime: false)
+            await wait(0.2)
+            check("S-020 a long stretch of talk is not even recognized", recognizer.clips.count == clips)
+            recognizer.reply = "Start dictation."
+            _ = await ears.play(said, realTime: false)
+            await wait(0.4)
+            check("S-020 the start phrase alone starts a dictation, as the shortcut does",
+                  dictation.state.name == "recording" && services.hud.isVisible && services.statusItem.symbolName == "level"
+                    && dictation.sounds.lastCue == .start)
+            check("S-020 the listener let go of the microphone, and hears the recorder's audio",
+                  !ears.isOpen && recorder.isRecording && recorder.streamed && voice.status == .listening)
+            reported = await voiceStatus()
+            let lastCommand = reported?["lastCommand"] as? JSONObject
+            check("S-020 status has the last command heard",
+                  lastCommand?["command"] as? String == "start" && lastCommand?["phrase"] as? String == "start dictation"
+                    && lastCommand?["acted"] as? Bool == true)
+
+            // Recording: the stop phrase at the end of what is said.
+            recognizer.reply = "And then you start dictation."
+            recorder.speak(said + pause)
+            await wait(0.2)
+            check("S-020 the start phrase said while recording changes nothing", dictation.state.name == "recording")
+            recognizer.reply = "Stop dictation is what I say at the end."
+            recorder.speak(said + pause)
+            await wait(0.2)
+            check("S-020 the stop phrase in the middle of a sentence does not stop", dictation.state.name == "recording")
+            recognizer.reply = "Move our sync to Thursday at 4. Stop dictation."
+            transcriber.sampleReply = .success("Move our sync to Thursday at 4. Stop dictation.")
+            recorder.speak(said + pause)
+            await wait(0.5)
+            check("S-020 the stop phrase stops and pastes, without the phrase",
+                  paster.last?.text == "Move our sync to Thursday at 4." && paster.last?.pasted == true
+                    && dictation.state == .idle && dictation.notice == .pasted && dictation.sounds.lastCue == .stop)
+            check("S-020 history has the text without the command", dictation.history.last?.text == "Move our sync to Thursday at 4.")
+            await wait(0.3)
+            check("S-020 back to idle it takes the microphone again", ears.isOpen && voice.status == .listening)
+
+            // Cancel by voice, in Spanish.
+            let kept = dictation.history.count
+            recognizer.reply = "Start dictation."
+            _ = await ears.play(said, realTime: false)
+            await wait(0.4)
+            recognizer.reply = "No, olvídalo. ¡Cancelar dictado!"
+            recorder.speak(said + pause)
+            await wait(0.4)
+            check("S-020 the cancel phrase throws the recording away",
+                  dictation.state == .idle && dictation.notice == .canceled && dictation.history.count == kept
+                    && !recorder.isRecording && voice.lastCommand?.command == .cancel)
+
+            // The shortcut and the voice live together.
+            await wait(0.3)
+            await dictation.toggle()
+            check("S-020 the shortcut still starts, and takes the microphone from the listener",
+                  dictation.state.name == "recording" && !ears.isOpen)
+            let again = await voice.hear("Start dictation.")
+            check("S-020 a start phrase during a shortcut's dictation is ignored", again == nil && dictation.state.name == "recording")
+            transcriber.reply = .success("It ends with stop dictation.")
+            transcriber.sampleReply = .success("It ends with stop dictation.")
+            await dictation.toggle()
+            check("S-020 stopped with the shortcut, the words stay as dictated", paster.last?.text == "It ends with stop dictation.")
+            await dictation.toggle()
+            recognizer.reply = "Thanks. Terminar dictado."
+            transcriber.reply = .success("Thanks. Terminar dictado.")
+            transcriber.sampleReply = .success("Thanks. Terminar dictado.")
+            recorder.speak(said + pause)
+            await wait(0.5)
+            check("S-020 a dictation started with the shortcut stops by voice", paster.last?.text == "Thanks." && dictation.state == .idle)
+
+            // From the CLI, with no audio: vtt voice say.
+            let started = result(await agent("voice say", ["text": "Empezar dictado"]))
+            check("S-020 vtt voice say starts as if heard",
+                  started?["command"] as? String == "start" && started?["acted"] as? Bool == true && started?["state"] as? String == "recording")
+            transcriber.reply = .failure(TranscriptionError.network("offline"))
+            transcriber.sampleReply = .failure(TranscriptionError.network("offline"))
+            let stopped = result(await agent("voice say", ["text": "That is all. Stop dictation."]))
+            check("S-020 a voice stop that fails is kept for Retry", stopped?["command"] as? String == "stop" && dictation.canRetry)
+            transcriber.reply = .success("That is all. Stop dictation.")
+            let retried = try? await dictation.retry(paste: true)
+            check("S-020 and Retry leaves the stop phrase out too", retried == "That is all.")
+            let nothing = result(await agent("voice say", ["text": "Stop dictation"]))
+            check("S-020 a stop phrase with nothing recording does nothing",
+                  nothing?["command"] as? String == "stop" && nothing?["acted"] as? Bool == false && dictation.state == .idle)
+
+            // The phrases are the person's.
+            let custom = result(await agent("settings update", ["voice-start": "hola dictado, hey dictation"]))
+            check("S-020 the phrases change from the CLI and are saved",
+                  (custom?["voicePhrases"] as? JSONObject)?["start"] as? [String] == ["hola dictado", "hey dictation"]
+                    && Store(directory: store.directory).loadSettings().voicePhrases.start == ["hola dictado", "hey dictation"])
+            let old = await voice.hear("Start dictation")
+            let new = await voice.hear("¡Hola, dictado!")
+            check("S-020 the new phrase starts, the old one does not", old == nil && new?.acted == true && dictation.state.name == "recording")
+            await dictation.cancel()
+            let oneWord = await agent("settings update", ["voice-stop": "stop"])
+            check("S-020 a one-word phrase is refused",
+                  (oneWord["error"] as? JSONObject)?["code"] as? String == "usage" && dictation.settings.voicePhrases.stop == VoicePhrases.standard.stop)
+
+            // The microphone not allowed: it says so and does not pretend.
+            ears.usesMicrophone = true
+            permissions.microphone = .denied
+            await voice.sync().value
+            reported = await voiceStatus()
+            check("S-020 with the microphone denied it does not listen, and says why",
+                  voice.status == .needsMicrophone && !ears.isOpen && reported?["listening"] as? Bool == false
+                    && reported?["permission"] as? String == "denied" && permissions.fixTitle(.microphone) == "Open Settings")
+            let deaf = await agent("voice say", ["text": "Start dictation"])
+            check("S-020 and vtt voice say answers that it is not listening", (deaf["error"] as? JSONObject)?["code"] as? String == "invalid")
+            permissions.microphone = .granted
+            await voice.sync().value
+            check("S-020 allowed again, it listens", voice.status == .listening && ears.isOpen)
+            ears.usesMicrophone = false
+
+            // Another language needs its speech model; a failed download shows, and Try Again gets it.
+            recognizer.prepareDelay = .zero
+            recognizer.prepareFailure = TranscriptionError.network("offline")
+            dictation.settings.language = "es"
+            await wait(0.3)
+            reported = await voiceStatus()
+            check("S-020 a speech model that did not download stops the listening and says why",
+                  voice.status == .failed("Speech model: Request failed: offline") && !ears.isOpen
+                    && (reported?["error"] as? String)?.contains("offline") == true, "\(voice.status)")
+            recognizer.prepareFailure = nil
+            voice.tryAgain()
+            await wait(0.3)
+            check("S-020 Try Again gets it: Spanish and English", voice.status == .listening && voice.locales == ["es-ES", "en-US"] && ears.isOpen)
+
+            // Off: the microphone is released at once.
+            let opensBefore = ears.opens
+            dictation.settings.voiceCommands = false
+            await wait(0.1)
+            let stillPlays = await ears.play(said, realTime: false)
+            check("S-020 turning it off releases the microphone at once and hears nothing",
+                  voice.status == .off && !ears.isOpen && !stillPlays && ears.opens == opensBefore)
+            try? await dictation.start()
+            check("S-020 off, the recorder's audio is not listened to", dictation.state.name == "recording" && voice.ear.mode == .off)
+            await dictation.cancel()
+            transcriber.reply = .success("Hello from the fake transcriber.")
+            transcriber.sampleReply = .success("From memory.")
+            dictation.settings = DictationSettings()
+            await wait(1.5)
+        } else {
+            check("S-020 the self-test runs with the fake listener", false)
+        }
 
         // Every SF Symbol the app uses exists.
         let symbols = ["waveform", "mic", "mic.fill", "checkmark", "xmark", "checkmark.circle.fill", "doc.on.clipboard", "ear",

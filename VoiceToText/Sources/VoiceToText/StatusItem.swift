@@ -18,6 +18,7 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     private let dictation: Dictation
     private let hotkeys: HotkeyCenter
     private let permissions: Permissions
+    private let voice: VoiceControl
     private let openSettings: () -> Void
     /// What is on screen, for the self-test: an SF Symbol name, or "level" / "dots" for the drawn ones.
     private(set) var symbolName = ""
@@ -39,8 +40,10 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     /// Which of the three dots is lit while transcribing.
     private var frame = 0
 
-    init(dictation: Dictation, hotkeys: HotkeyCenter, permissions: Permissions, openSettings: @escaping () -> Void) {
+    init(dictation: Dictation, hotkeys: HotkeyCenter, permissions: Permissions, voice: VoiceControl,
+         openSettings: @escaping () -> Void) {
         self.dictation = dictation
+        self.voice = voice
         self.permissions = permissions
         self.hotkeys = hotkeys
         self.openSettings = openSettings
@@ -92,7 +95,7 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
         case (.idle, _):
             symbolName = "waveform"
             tip = needsAccess ? "VoiceToText needs \(permissions.missing.map(\.title).joined(separator: " and ")). Open the menu"
-                : hasFailureDot ? "VoiceToText: the last try failed. Open the menu" : "VoiceToText: press \(hotkeys.combo.symbols) to dictate"
+                : hasFailureDot ? "VoiceToText: the last try failed. Open the menu" : "VoiceToText: \(invitation)"
         case (.starting, _):
             symbolName = "mic"
             tip = "Opening the mic. Wait to talk"
@@ -295,6 +298,11 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
         if hotkeys.isTaken {
             menu.addItem(disabled("\(shortcut) is taken by another app. See Settings"))
         }
+        // Voice command mode keeps the microphone on: one click turns it off, or back on.
+        let voiceItem = action("Voice Commands") { [dictation] in dictation.settings.voiceCommands.toggle() }
+        voiceItem.state = voice.isEnabled ? .on : .off
+        voiceItem.toolTip = Self.voiceTip(voice.status, phrases: dictation.settings.voicePhrases)
+        menu.addItem(voiceItem)
 
         // One click between the two languages the person speaks. Pinning one is
         // faster than detecting it, but speech in the other one comes out translated.
@@ -332,10 +340,28 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
 
     private var headline: String {
         switch dictation.state {
-        case .idle: dictation.lastError.map { "Last try failed: \(Self.short($0))" } ?? "Press \(hotkeys.combo.symbols) to dictate"
+        case .idle: dictation.lastError.map { "Last try failed: \(Self.short($0))" } ?? invitation.prefix(1).uppercased() + invitation.dropFirst()
         case .starting: "Opening the mic…"
         case .recording: "Recording \(Elapsed.text(dictation.elapsed))"
         case .transcribing: permissions.waiting(for: dictation.settings.model) ?? "Transcribing…"
+        }
+    }
+
+    /// How to start: the shortcut, and the phrase while voice commands listen.
+    private var invitation: String {
+        guard voice.isListening, let phrase = dictation.settings.voicePhrases.start.first else {
+            return "press \(hotkeys.combo.symbols) to dictate"
+        }
+        return "press \(hotkeys.combo.symbols) or say \u{201C}\(phrase)\u{201D}"
+    }
+
+    static func voiceTip(_ status: VoiceControl.Status, phrases: VoicePhrases) -> String {
+        switch status {
+        case .off: "Say a phrase to start and stop dictation. The microphone stays on while this is on."
+        case .listening: "Listening for: \(VoicePhrases.list(phrases.start + phrases.stop + phrases.cancel))"
+        case .needsMicrophone: "Not listening: the microphone is not allowed"
+        case .preparing: "Getting the speech model…"
+        case .failed(let reason): "Not listening: \(reason)"
         }
     }
 

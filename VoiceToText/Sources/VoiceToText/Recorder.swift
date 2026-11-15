@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Synchronization
 import VoiceToTextKit
 
@@ -62,12 +62,28 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
     func start(to url: URL, timeout: Duration, onAudio: (@Sendable ([Float]) -> Void)?) async throws {
         // Asks the first time; answers at once after that.
         guard await AVCaptureDevice.requestAccess(for: .audio) else { throw RecorderError.microphoneOff }
+        try await open(file: url, onAudio: onAudio)
+        // Live once the first samples are written. A cold mic can take seconds;
+        // speech before this moment would be lost.
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if queue.sync(execute: { written > 0 }) { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        await cancel()
+        throw RecorderError.silent(timeout)
+    }
+
+    /// Opens the mic. With no file the audio only goes to `onAudio` (the voice command listener).
+    private func open(file url: URL?, onAudio: (@Sendable ([Float]) -> Void)?) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 do {
-                    try? FileManager.default.removeItem(at: url)
-                    self.file = try AVAudioFile(forWriting: url, settings: Self.settings,
-                                                commonFormat: .pcmFormatFloat32, interleaved: false)
+                    if let url {
+                        try? FileManager.default.removeItem(at: url)
+                        self.file = try AVAudioFile(forWriting: url, settings: Self.settings,
+                                                    commonFormat: .pcmFormatFloat32, interleaved: false)
+                    }
                     self.onAudio = onAudio
                     self.written = 0
                     let engine = AVAudioEngine()
@@ -86,15 +102,6 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
                 }
             }
         }
-        // Live once the first samples are written. A cold mic can take seconds;
-        // speech before this moment would be lost.
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if queue.sync(execute: { written > 0 }) { return }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        await cancel()
-        throw RecorderError.silent(timeout)
     }
 
     /// On the queue: a tap in the mic's own format, and a converter from it to 16 kHz mono.
@@ -125,13 +132,13 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
 
     /// On the queue: resample, append to the file, hand to the stream, measure the level.
     private func write(_ samples: [Float], format: AVAudioFormat) {
-        guard let file, let converter, converter.inputFormat == format, !samples.isEmpty,
+        guard engine != nil, let converter, converter.inputFormat == format, !samples.isEmpty,
               let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
         input.frameLength = input.frameCapacity
         samples.withUnsafeBufferPointer { input.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
         let capacity = AVAudioFrameCount(Double(samples.count) * Self.format.sampleRate / format.sampleRate) + 32
         guard let output = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: capacity) else { return }
-        var given = false
+        nonisolated(unsafe) var given = false
         let status = converter.convert(to: output, error: nil) { _, inputStatus in
             if given { inputStatus.pointee = .noDataNow; return nil }
             given = true
@@ -139,7 +146,7 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
             return input
         }
         guard status != .error, output.frameLength > 0 else { return }
-        try? file.write(from: output)
+        try? file?.write(from: output)
         written += AVAudioFramePosition(output.frameLength)
         let converted = Array(UnsafeBufferPointer(start: output.floatChannelData![0], count: Int(output.frameLength)))
         onAudio?(converted)
@@ -190,4 +197,19 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
     func level() -> Float {
         Float(bitPattern: lastLevel.load(ordering: .relaxed))
     }
+}
+
+/// The voice command listener's microphone while no dictation runs: the same
+/// engine and resampling, with no file. Its own instance, closed before the
+/// dictation's recorder opens, so two engines never hold the mic at once.
+extension MicRecorder: VoiceAudioSource {
+    var usesMicrophone: Bool { true }
+
+    func listen(onAudio: @escaping @Sendable ([Float]) -> Void) async throws {
+        // Never asks: turning voice commands on does (VoiceControl).
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw RecorderError.microphoneOff }
+        try await open(file: nil, onAudio: onAudio)
+    }
+
+    func hush() async { await cancel() }
 }

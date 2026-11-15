@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Synchronization
 import VoiceToTextKit
 
@@ -133,7 +133,7 @@ nonisolated final class FileRecorder: AudioRecording, @unchecked Sendable {
         try file.read(into: input)
         let capacity = AVAudioFrameCount(Double(input.frameLength) * 16_000 / file.processingFormat.sampleRate) + 1024
         guard let output = AVAudioPCMBuffer(pcmFormat: MicRecorder.format, frameCapacity: capacity) else { return [] }
-        var given = false
+        nonisolated(unsafe) var given = false
         _ = converter.convert(to: output, error: nil) { _, status in
             if given { status.pointee = .endOfStream; return nil }
             given = true
@@ -141,5 +141,73 @@ nonisolated final class FileRecorder: AudioRecording, @unchecked Sendable {
             return input
         }
         return Array(UnsafeBufferPointer(start: output.floatChannelData![0], count: Int(output.frameLength)))
+    }
+}
+
+/// The voice command listener's microphone with no microphone: silent until
+/// `play` speaks into it. The self-test, snapshots, and `APP_FAKE_MIC` copies
+/// use it (`vtt voice hear <file>`).
+nonisolated final class FakeVoiceMic: VoiceAudioSource, @unchecked Sendable {
+    /// The self-test turns it on to check a denied microphone.
+    var usesMicrophone = false
+    var failure: Error?
+    /// How many times it was opened.
+    private(set) var opens = 0
+    private let onAudio = Mutex<(@Sendable ([Float]) -> Void)?>(nil)
+
+    var isOpen: Bool { onAudio.withLock { $0 != nil } }
+
+    func listen(onAudio: @escaping @Sendable ([Float]) -> Void) async throws {
+        if let failure { throw failure }
+        opens += 1
+        self.onAudio.withLock { $0 = onAudio }
+    }
+
+    func hush() async {
+        onAudio.withLock { $0 = nil }
+    }
+
+    /// Speaks 16 kHz samples into the open microphone, 100 ms at a time, then a
+    /// second of quiet (the pause that ends an utterance). At the pace it was
+    /// spoken, or at once. False when it was closed before the end.
+    func play(_ samples: [Float], realTime: Bool = true) async -> Bool {
+        let step = WAV.rate / 10
+        let audio = samples + [Float](repeating: 0, count: WAV.rate)
+        for start in stride(from: 0, to: audio.count, by: step) {
+            guard let onAudio = onAudio.withLock({ $0 }) else { return false }
+            onAudio(Array(audio[start ..< min(start + step, audio.count)]))
+            if realTime { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        return true
+    }
+
+    /// Something said for `seconds`: a tone loud enough to be speech. The fake recognizer says what it was.
+    static func speech(seconds: Double) -> [Float] {
+        (0 ..< Int(seconds * Double(WAV.rate))).map { 0.3 * sin(Float($0) * 2 * .pi * 220 / Float(WAV.rate)) }
+    }
+}
+
+/// A speech recognizer with no speech: answers `reply` for every clip.
+nonisolated final class FakeRecognizer: PhraseRecognizing, @unchecked Sendable {
+    var reply = ""
+    var prepareFailure: Error?
+    var prepareDelay: Duration = .zero
+    private(set) var prepared: [[String]] = []
+    /// The length of each clip it was asked about, in seconds.
+    private(set) var clips: [Double] = []
+
+    func locales(for language: String?) async -> [String] {
+        VoiceLocales.pick(language: language, preferred: [], supported: ["en-US", "es-ES"])
+    }
+
+    func prepare(_ locales: [String]) async throws {
+        try? await Task.sleep(for: prepareDelay)
+        if let prepareFailure { throw prepareFailure }
+        prepared.append(locales)
+    }
+
+    func transcribe(samples: [Float], locales: [String]) async throws -> [String] {
+        clips.append(Double(samples.count) / Double(WAV.rate))
+        return [reply]
     }
 }

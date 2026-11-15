@@ -68,12 +68,51 @@ enum AgentCommands {
             return ["entries": history.suffix(limit).reversed().map { ["date": $0.date, "text": $0.text] },
                     "total": history.count, "file": services.store.historyURL.path]
         },
-        AgentCommand(name: "settings update", summary: "Change the model, the language, the sounds, or the menu bar icon. Only the options you give change.",
+        AgentCommand(name: "voice say", summary: "Act on recognized words as if the voice command listener just heard them (no microphone). Voice commands must be on.",
+                     params: [.init(name: "text", required: true, positional: true, help: "what was heard, like \"start dictation\"")],
+                     example: "vtt voice say \"start dictation\" --json") { args, services in
+            let text = try args.required("text")
+            let voice = services.voice
+            try await Self.waitForVoice(voice)
+            var reply: JSONObject = ["heard": text, "acted": false, "state": services.dictation.state.name]
+            if let command = await voice.hear(text) {
+                reply["command"] = command.command.rawValue
+                reply["phrase"] = command.phrase
+                reply["acted"] = command.acted
+                reply["state"] = services.dictation.state.name
+            }
+            return reply
+        },
+        AgentCommand(name: "voice hear", summary: "Play an audio file into the voice command listener as if the microphone heard it. Test copies only (APP_STORE with APP_FAKE_MIC), while idle.",
+                     params: [.init(name: "file", required: true, positional: true, isPath: true, help: "the audio file")],
+                     example: "vtt voice hear /tmp/start.aiff --json") { args, services in
+            let path = try args.required("file")
+            guard FileManager.default.fileExists(atPath: path) else { throw AgentError.notFound("no audio file: \(path)") }
+            guard let mic = services.voice.source as? FakeVoiceMic else {
+                throw AgentError.invalid("only a test copy has a fake microphone: start it with APP_STORE and APP_FAKE_MIC")
+            }
+            try await Self.waitForVoice(services.voice)
+            guard mic.isOpen else { throw AgentError.invalid("a dictation is running: its audio comes from APP_FAKE_MIC") }
+            let samples = try FileRecorder.read(URL(fileURLWithPath: path))
+            let before = services.voice.checked
+            let played = await mic.play(samples)
+            // The pause after it ends the utterance; the recognizer takes a moment more.
+            for _ in 0 ..< 20 where played && services.voice.checked == before { try? await Task.sleep(for: .milliseconds(50)) }
+            var reply: JSONObject = ["seconds": (Double(samples.count) / Double(WAV.rate) * 10).rounded() / 10, "played": played,
+                                     "checked": services.voice.checked - before, "state": services.dictation.state.name]
+            if let command = services.voice.lastCommand, services.voice.checked > before { reply["lastCommand"] = Self.voiceCommand(command) }
+            return reply
+        },
+        AgentCommand(name: "settings update", summary: "Change the model, the language, the sounds, the menu bar icon, or voice commands. Only the options you give change.",
                      params: [.init(name: "model", help: DictationSettings.models.joined(separator: ", ")),
                               .init(name: "language", help: "a two-letter ISO 639-1 code like en or es, or auto to detect it"),
                               .init(name: "sounds", kind: .boolean, help: "Tink when the mic is live, Pop when it stops"),
                               .init(name: "click-to-dictate", kind: .boolean, help: "a click on the menu bar icon starts and stops dictation"),
-                              .init(name: "hide-when-idle", kind: .boolean, help: "show the menu bar icon only while dictating")],
+                              .init(name: "hide-when-idle", kind: .boolean, help: "show the menu bar icon only while dictating"),
+                              .init(name: "voice-commands", kind: .boolean, help: "listen for the spoken phrases (keeps the microphone on)"),
+                              .init(name: "voice-start", help: "the phrases that start a dictation, separated by commas"),
+                              .init(name: "voice-stop", help: "the phrases that stop and paste, separated by commas"),
+                              .init(name: "voice-cancel", help: "the phrases that cancel, separated by commas (\"\" for none)")],
                      example: "vtt settings update --language es --json") { args, services in
             // Check every option before changing anything.
             var settings = services.dictation.settings
@@ -92,14 +131,55 @@ enum AgentCommands {
             if let sounds = try args.bool("sounds") { settings.sounds = sounds }
             if let click = try args.bool("click-to-dictate") { settings.clickToDictate = click }
             if let hide = try args.bool("hide-when-idle") { settings.hideWhenIdle = hide }
+            if let voice = try args.bool("voice-commands") { settings.voiceCommands = voice }
+            for command in VoiceCommand.allCases {
+                if let list = args.string("voice-\(command.rawValue)") { settings.voicePhrases[command] = VoicePhrases.parse(list) }
+            }
+            if let problem = settings.voicePhrases.problem { throw AgentError.usage(problem) }
             services.dictation.settings = settings
             return ["model": settings.model, "language": settings.languageCode ?? "auto", "sounds": settings.sounds,
-                    "clickToDictate": settings.clickToDictate, "hideWhenIdle": settings.hideWhenIdle]
+                    "clickToDictate": settings.clickToDictate, "hideWhenIdle": settings.hideWhenIdle,
+                    "voiceCommands": settings.voiceCommands, "voicePhrases": Self.voicePhrases(settings.voicePhrases)]
         },
     ]
 }
 
+extension AgentCommands {
+    /// Turning voice commands on gets the speech model first: wait for that, briefly.
+    static func waitForVoice(_ voice: VoiceControl) async throws {
+        guard voice.isEnabled else { throw AgentError.invalid("voice commands are off. Turn them on: vtt settings update --voice-commands true") }
+        for _ in 0 ..< 100 where voice.status == .preparing || voice.status == .off { try? await Task.sleep(for: .milliseconds(100)) }
+        guard voice.isListening else { throw AgentError.invalid("voice commands are not listening: \(voice.status.name)") }
+    }
+
+    static func voicePhrases(_ phrases: VoicePhrases) -> JSONObject {
+        ["start": phrases.start, "stop": phrases.stop, "cancel": phrases.cancel]
+    }
+
+    static func voiceCommand(_ command: VoiceControl.Command) -> JSONObject {
+        ["command": command.command.rawValue, "phrase": command.phrase, "text": command.text, "acted": command.acted,
+         "at": JSON.date(command.date)]
+    }
+}
+
 extension Services {
+    /// Voice command mode for `vtt status`: on or off, whether it hears, and what it heard last.
+    var voiceStatus: JSONObject {
+        var status: JSONObject = [
+            "enabled": voice.isEnabled,
+            "listening": voice.isListening,
+            "status": voice.status.name,
+            // The only permission it uses. Apple's on-device speech needs none of its own.
+            "permission": voice.source.usesMicrophone ? permissions.microphone.rawValue : "notNeeded",
+            "locales": voice.locales,
+            "phrases": AgentCommands.voicePhrases(dictation.settings.voicePhrases),
+            "checked": voice.checked,
+        ]
+        if case .failed(let reason) = voice.status { status["error"] = reason }
+        if let command = voice.lastCommand { status["lastCommand"] = AgentCommands.voiceCommand(command) }
+        return status
+    }
+
     var agentStatus: JSONObject {
         let dictation = self.dictation
         var status: JSONObject = [
@@ -117,6 +197,7 @@ extension Services {
             "accessibility": permissions.accessibility,
             "shortcut": hotkeys.combo.symbols,
             "shortcutRegistered": hotkeys.isRegistered,
+            "voice": voiceStatus,
             "history": dictation.history.count,
             "historyFile": store.historyURL.path,
             "canRetry": dictation.canRetry,

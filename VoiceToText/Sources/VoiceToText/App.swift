@@ -5,7 +5,7 @@ import VoiceToTextKit
 //   VoiceToText                       the app (menu bar only, no Dock icon)
 //   APP_STORE=<folder> VoiceToText    use another folder for history and settings (tests, experiments)
 //   APP_SNAPSHOT=<dir> VoiceToText    save PNGs of the HUD states and Settings in light and dark, then quit
-//   APP_FAKE_MIC=<file> (with APP_STORE)  the "microphone" plays that audio file (tools/latency.sh)
+//   APP_FAKE_MIC=<file> (with APP_STORE)  the "microphone" plays that audio file (tools/latency.sh, tools/voice-e2e.sh)
 //   APP_SEED=1 VoiceToText            fill an empty /tmp store with sample history (tools/snap.sh)
 //   VoiceToText --selftest            run the self-test on a /tmp store and quit with 0 or 1 (tools/selftest.sh)
 //   vtt help                          the agent CLI (Agent/, linked to ~/.local/bin/vtt by build.sh)
@@ -23,21 +23,33 @@ final class Services {
     /// Parakeet, kept loaded while it is selected. nil with the fakes.
     let parakeet: ParakeetTranscriber?
     let shortcutRecorder: ShortcutRecorder
+    /// Voice command mode: listens for the start, stop, and cancel phrases while it is on.
+    let voice: VoiceControl
     let hud: RecordingHUD
     private(set) var statusItem: StatusItem!
     private(set) var settingsWindow: SettingsWindow!
 
     init(recorder: AudioRecording, transcriber: Transcribing, streamer: ChunkTranscribing?, server: WhisperServer? = nil,
-         parakeet: ParakeetTranscriber? = nil, sampler: SampleTranscribing? = nil, pasteboard: NSPasteboard) {
+         parakeet: ParakeetTranscriber? = nil, sampler: SampleTranscribing? = nil, pasteboard: NSPasteboard,
+         voiceSource: VoiceAudioSource, recognizer: PhraseRecognizing) {
         store = Store()
         self.server = server
         self.parakeet = parakeet
-        dictation = Dictation(store: store, recorder: recorder, transcriber: transcriber, streamer: streamer,
+        // The listener sits beside the recorder: it frees the mic before a dictation and hears it for the stop phrase.
+        let ear = VoiceEar()
+        let listening = ListeningRecorder(recorder, ear: ear)
+        dictation = Dictation(store: store, recorder: listening, transcriber: transcriber, streamer: streamer,
                               sampler: sampler ?? parakeet, paster: Paster(pasteboard: pasteboard))
+        voice = VoiceControl(dictation: dictation, permissions: permissions, ear: ear, source: voiceSource, recognizer: recognizer)
+        listening.willOpen = { [voice] opening in await voice.recorderWillOpen(opening) }
+        listening.didClose = { [voice] opening in Task { @MainActor in voice.recorderDidClose(opening) } }
         hud = RecordingHUD(dictation: dictation, permissions: permissions)
         shortcutRecorder = ShortcutRecorder(hotkeys: hotkeys, dictation: dictation)
         settingsWindow = SettingsWindow { [unowned self] in self }
-        statusItem = StatusItem(dictation: dictation, hotkeys: hotkeys, permissions: permissions) { [unowned self] in settingsWindow.show() }
+        statusItem = StatusItem(dictation: dictation, hotkeys: hotkeys, permissions: permissions, voice: voice) { [unowned self] in settingsWindow.show() }
+        voice.onChange = { [unowned self] in statusItem.refresh() }
+        // Replaced in start(), which also keeps the local models in step.
+        dictation.onSettingsChange = { [unowned self] in voice.sync() }
         dictation.onChange = { [unowned self] in
             hud.refresh()
             statusItem.refresh()
@@ -65,15 +77,21 @@ final class Services {
         // A test copy can take its "microphone" from a file (tools/latency.sh).
         let fakeMic = Store.isOverridden ? ProcessInfo.processInfo.environment["APP_FAKE_MIC"].map(URL.init(fileURLWithPath:)) : nil
         let recorder: AudioRecording = fakeMic.map(FileRecorder.init(source:)) ?? MicRecorder()
-        return Services(recorder: recorder, transcriber: transcriber, streamer: server, server: server,
-                        parakeet: parakeet, pasteboard: .general)
+        // With it the listener's microphone is fake too: `vtt voice hear <file>` speaks into it.
+        let services = Services(recorder: recorder, transcriber: transcriber, streamer: server, server: server,
+                                parakeet: parakeet, pasteboard: .general,
+                                voiceSource: fakeMic == nil ? MicRecorder() : FakeVoiceMic(), recognizer: AppleSpeechRecognizer())
+        // A fake microphone needs no permission: a spoken start is not sent to Settings for one.
+        if fakeMic != nil { services.dictation.blocked = { false } }
+        return services
     }
 
     /// Fakes for the self-test and snapshots: no microphone, no network, a private pasteboard, silent.
     static func testing() -> Services {
         let transcriber = FakeTranscriber()
         let services = Services(recorder: FakeRecorder(), transcriber: transcriber, streamer: transcriber,
-                                sampler: transcriber, pasteboard: NSPasteboard(name: NSPasteboard.Name("com.jmavila.voicetotext.selftest")))
+                                sampler: transcriber, pasteboard: NSPasteboard(name: NSPasteboard.Name("com.jmavila.voicetotext.selftest")),
+                                voiceSource: FakeVoiceMic(), recognizer: FakeRecognizer())
         services.dictation.paster.postsPaste = false
         services.dictation.sounds.audible = false
         return services
@@ -105,11 +123,18 @@ final class Services {
 
     func start() {
         syncServer()
-        dictation.onSettingsChange = { [unowned self] in syncServer() }
+        dictation.onSettingsChange = { [unowned self] in
+            syncServer()
+            // On, off, new phrases, another language: the listener follows.
+            voice.sync()
+        }
+        voice.sync()
         permissions.startPolling()
         permissions.onChange = { [unowned self] in
             // Monitors added before Accessibility see nothing: add them again.
             if permissions.accessibility, !hotkeys.isRegistered { hotkeys.retry() }
+            // The microphone was just allowed, or turned off: the listener starts or stops.
+            voice.sync()
             statusItem.refresh()
         }
         // A test copy (APP_STORE) never takes the global shortcut from the real app.

@@ -16,15 +16,21 @@ public struct DictationSettings: Codable, Equatable, Sendable {
     public var clickToDictate = false
     /// The menu bar icon shows only while dictating (or after a failure).
     public var hideWhenIdle = false
+    /// Voice command mode: a spoken phrase starts and stops dictation. Off unless turned on.
+    public var voiceCommands = false
+    public var voicePhrases = VoicePhrases.standard
 
     public init(model: String = Parakeet.model, language: String = "", sounds: Bool = true,
-                shortcut: Shortcut = .standard, clickToDictate: Bool = false, hideWhenIdle: Bool = false) {
+                shortcut: Shortcut = .standard, clickToDictate: Bool = false, hideWhenIdle: Bool = false,
+                voiceCommands: Bool = false, voicePhrases: VoicePhrases = .standard) {
         self.model = model
         self.language = language
         self.sounds = sounds
         self.shortcut = shortcut
         self.clickToDictate = clickToDictate
         self.hideWhenIdle = hideWhenIdle
+        self.voiceCommands = voiceCommands
+        self.voicePhrases = voicePhrases
     }
 
     /// The name in the Settings picker.
@@ -47,6 +53,11 @@ public struct DictationSettings: Codable, Equatable, Sendable {
         sounds = try container.decodeIfPresent(Bool.self, forKey: .sounds) ?? sounds
         clickToDictate = try container.decodeIfPresent(Bool.self, forKey: .clickToDictate) ?? clickToDictate
         hideWhenIdle = try container.decodeIfPresent(Bool.self, forKey: .hideWhenIdle) ?? hideWhenIdle
+        voiceCommands = try container.decodeIfPresent(Bool.self, forKey: .voiceCommands) ?? voiceCommands
+        // Phrases that can't be used (edited by hand) fall back to the standard ones.
+        if let saved = try? container.decodeIfPresent(VoicePhrases.self, forKey: .voicePhrases), saved.problem == nil {
+            voicePhrases = saved
+        }
         // A bad shortcut (edited by hand) falls back to ⌃. instead of losing the other settings.
         if let saved = try? container.decodeIfPresent(Shortcut.self, forKey: .shortcut), saved.problem == nil {
             shortcut = saved

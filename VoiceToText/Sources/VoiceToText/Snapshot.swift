@@ -26,7 +26,7 @@ enum Snapshot {
         let only = env["APP_SNAPSHOT_PAGES"].map { Set($0.split(separator: ",").map(String.init)) }
         func wanted(_ group: String) -> Bool { only?.contains(group) ?? true }
         let dictation = services.dictation
-        guard let recorder = dictation.recorder as? FakeRecorder,
+        guard let recorder = dictation.recorder.base as? FakeRecorder,
               let transcriber = dictation.transcriber as? FakeTranscriber else { return false }
         // Settings takes keys while it is shown. Typing in another app during a run would land in it.
         _ = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { _ in nil }

@@ -29,7 +29,7 @@ final class SettingsWindow {
 
     private func make() -> NSWindow {
         let services = services()
-        let root = SettingsView(dictation: services.dictation, permissions: services.permissions,
+        let root = SettingsView(dictation: services.dictation, permissions: services.permissions, voice: services.voice,
                                 hotkeys: services.hotkeys, recorder: services.shortcutRecorder, login: services.loginItem,
                                 reloadModel: { services.syncServer() })
             .themed()
@@ -76,6 +76,7 @@ final class LoginItem {
 struct SettingsView: View {
     @Bindable var dictation: Dictation
     let permissions: Permissions
+    let voice: VoiceControl
     let hotkeys: HotkeyCenter
     let recorder: ShortcutRecorder
     let login: LoginItem
@@ -160,6 +161,8 @@ struct SettingsView: View {
                 }
             }
 
+            VoiceSection(dictation: dictation, permissions: permissions, voice: voice)
+
             Section {
                 LabeledContent("OpenAI key") {
                     switch keyFound {
@@ -240,6 +243,84 @@ struct SettingsView: View {
 
     static func languageName(_ code: String) -> String {
         code.isEmpty ? "Detect automatically" : Locale.current.localizedString(forLanguageCode: code)?.capitalized ?? code
+    }
+}
+
+/// Voice command mode: the switch, whether it hears, and the phrases.
+private struct VoiceSection: View {
+    @Bindable var dictation: Dictation
+    let permissions: Permissions
+    let voice: VoiceControl
+    /// What is typed, by command. Saved as it changes, when it can be used.
+    @ViewState private var drafts: [VoiceCommand: String] = [:]
+
+    var body: some View {
+        Section {
+            Toggle(isOn: $dictation.settings.voiceCommands) {
+                Text("Voice Commands")
+                Text("Say a phrase to start and stop, hands free. The microphone stays on, and the words are checked on this Mac.")
+            }
+            if dictation.settings.voiceCommands {
+                LabeledContent("Listening") {
+                    switch voice.status {
+                    case .listening: Status(ok: true, text: "On")
+                    case .off: Status(ok: false, text: "Off")
+                    case .preparing: Loading(text: "Getting the speech model…")
+                    case .failed(let reason): Failed(reason: reason, retry: voice.tryAgain)
+                    case .needsMicrophone:
+                        HStack(spacing: Space.sm) {
+                            Status(ok: false, text: "Needs the Microphone")
+                            Button(permissions.fixTitle(.microphone)) { permissions.fix(.microphone) }
+                        }
+                    }
+                }
+                ForEach(VoiceCommand.allCases, id: \.self) { command in
+                    TextField(Self.title(command), text: draft(command), prompt: Text(command == .cancel ? "None" : ""))
+                }
+                if let problem {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+        } header: {
+            Text("Voice Commands")
+        } footer: {
+            if dictation.settings.voiceCommands {
+                Text("Several phrases: separate them with commas. Say start alone, after a pause. Stop and cancel work at the end of what you say, and are left out of the text.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    static func title(_ command: VoiceCommand) -> String {
+        switch command {
+        case .start: "Start"
+        case .stop: "Stop and Paste"
+        case .cancel: "Cancel"
+        }
+    }
+
+    /// What is typed, with the saved phrases under it.
+    private var typed: VoicePhrases {
+        var phrases = dictation.settings.voicePhrases
+        for (command, text) in drafts { phrases[command] = VoicePhrases.parse(text) }
+        return phrases
+    }
+
+    /// Why what is typed is not saved (the saved phrases stay in use).
+    private var problem: String? { typed.problem }
+
+    private func draft(_ command: VoiceCommand) -> Binding<String> {
+        Binding {
+            // The saved phrases, unless what is typed says something else (or can't be used yet).
+            let saved = dictation.settings.voicePhrases[command]
+            if let text = drafts[command], VoicePhrases.parse(text) == saved || typed.problem != nil { return text }
+            return VoicePhrases.list(saved)
+        } set: { text in
+            drafts[command] = text
+            let phrases = typed
+            if phrases.problem == nil, phrases != dictation.settings.voicePhrases { dictation.settings.voicePhrases = phrases }
+        }
     }
 }
 
