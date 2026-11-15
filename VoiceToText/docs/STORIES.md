@@ -1,6 +1,6 @@
 # Stories
 
-Checks: [unit] `tools/test.sh .`, [self] `tools/selftest.sh`, [e2e] `tools/e2e.sh`, [snap] `tools/snap.sh`, [manual] by hand.
+Checks: [unit] `tools/test.sh .`, [self] `tools/selftest.sh`, [e2e] `tools/e2e.sh`, [snap] `tools/snap.sh`, [voice] `tools/voice-e2e.sh`, [manual] by hand.
 
 ### S-001 Dictate into any app
 As the user, I press ⌃., speak, press ⌃. again, and the text is pasted at my cursor.
@@ -171,3 +171,15 @@ Acceptance:
 - [snap] The pill says "Loading Parakeet…"; Settings shows "Did not load" with Try Again and the reason in the footer.
 - [manual] Pick Whisper: `vtt status` goes loading → ready; pick Parakeet with no network the first time: Settings says Did not load, Try Again loads it.
 Status: done
+
+### S-020 Start and stop by voice
+As the user, I turn on Voice Commands and dictate with no keyboard and no mouse: I say "start dictation" (or "empezar dictado"), talk, and say "stop dictation" (or "terminar dictado"); the text is pasted without the command. "Cancel dictation" throws it away. It is off until I turn it on, and off again it lets go of the microphone.
+Screens: Settings (settings-voice, settings-voice-phrases, settings-voice-denied)
+Acceptance:
+- [unit] A command idle is the whole utterance ("I told him to start dictation tomorrow" is not); while recording the utterance ends with the stop or cancel phrase; case, accents and punctuation don't matter, a one-letter slip still counts, another word does not. The stop phrase and what follows are cut from the text, also when the dictation model spelled it another way; text without it is untouched. Phrases parse from a comma list; one-word and duplicated phrases are refused; an old or bad settings file keeps the defaults. The locales are the dictation language, the Mac's, then English, two at most.
+- [unit] The detector gives one clip per utterance after a pause, nothing for silence, a click or the room's noise, and only the last 4 s of a long stretch.
+- [self] Off by default with the microphone untouched; on, it gets the speech model, then listens; the start phrase alone starts as the shortcut does (pill, menu bar, Tink) and the listener lets go of the mic; the stop phrase pastes and saves the text without it; cancel discards; normal speech, a long stretch, the phrase mid-sentence, and a start phrase while recording do nothing; the shortcut and the voice mix both ways, and a shortcut stop keeps the words; Retry after a failed voice stop trims too; new phrases from the CLI work and a one-word one is refused; a denied microphone and a failed speech model show in status and stop the listening; off releases the mic at once.
+- [voice] With `say` clips and no microphone, through Apple's on-device speech and Parakeet: English and Spanish start and stop phrases, the stop phrase with no pause before it, cancel, a dictation started by `vtt start` stopped by voice, normal speech and a near miss ("Start the station") starting nothing, the stop phrase inside a sentence, and off (idle and recording).
+- [snap] Settings with Voice Commands on, with the phrases open, and with the microphone not allowed (Open Settings).
+- [manual] `tools/voice-e2e.sh --mic` (speakers into the real microphone), then by voice in a real app: start, a sentence in Spanish, stop; the hotkey still works while it listens.
+Status: done (manual check pending)

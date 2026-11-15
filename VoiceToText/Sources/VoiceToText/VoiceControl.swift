@@ -170,6 +170,8 @@ final class VoiceControl {
     private(set) var locales: [String] = []
     /// Utterances checked for a command since the app started.
     private(set) var checked = 0
+    /// Settings shows the phrases' fields (closed until asked for: the window stays short).
+    var showsPhrases = false
 
     @ObservationIgnored private let dictation: Dictation
     @ObservationIgnored private let permissions: Permissions
@@ -209,7 +211,14 @@ final class VoiceControl {
     /// After the setting, the phrases, the language, or the microphone's permission changed.
     @discardableResult
     func sync() -> Task<Void, Never> {
-        enqueue { await self.apply() }
+        // What it says changes at once; the microphone follows on the queue, a moment later.
+        if !isEnabled {
+            ear.set(.off)
+            set(.off)
+        } else if status == .off, dictation.settings.voicePhrases.problem == nil {
+            set(.preparing)
+        }
+        return enqueue { await self.apply() }
     }
 
     /// Loads the speech model again after it failed (Settings' Try Again).

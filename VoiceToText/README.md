@@ -23,6 +23,7 @@ rebuild resets the Microphone and Accessibility grants.
 | Microphone | `Recorder.swift` | `AVAudioRecorder` behind `AudioRecording`. "Live" once `currentTime > 0`. |
 | Transcription | `Sources/VoiceToTextKit/Transcription.swift`, `LocalWhisper.swift` | `Transcribing` protocol. `RoutingTranscriber` picks `OpenAITranscriber` or `LocalWhisperTranscriber` by model id. |
 | Local model | `LocalWhisper.swift` | `afconvert` → 16 kHz WAV, then `whisper-cli --vad`. Drops segments that are only a noise tag; treats `error:` on stderr as a failure (whisper-cli exits 0 on some errors). |
+| Voice commands | `VoiceControl.swift`, `Sources/VoiceToTextKit/VoiceCommands.swift`, `VoiceActivity.swift`, `PhraseRecognizer.swift` | Optional, off by default. `UtteranceDetector` (level only) finds something said and then a pause; that clip goes to Apple's on-device speech (`SpeechAnalyzer` + `SpeechTranscriber`, a new analyzer per clip, no permission of its own); `VoiceMatcher` finds the phrase and `Dictation.hear` acts through `allows(_:)`. Idle, the listener owns a second `MicRecorder` with no file; `ListeningRecorder` wraps the dictation's recorder so the listener closes its mic first and hears the recorder's audio for the stop phrase. `VoiceMatcher.trim` takes the stop phrase out of the text. |
 | Paste | `Dictation.swift` (`Paster`), `SystemHooks.swift` | Pasteboard, then a synthetic ⌘V when Accessibility is granted. |
 | UI | `StatusItem.swift`, `HUD.swift`, `SettingsView.swift` | Menu bar item, glass pill, Settings window. Colors in `UI/Theme.swift`, spacing in `UI/Grid.swift`. |
 | Agent | `Agent/` | `vtt` CLI over a Unix socket, and an MCP server. |
@@ -40,6 +41,9 @@ vtt transcribe ~/Desktop/memo.m4a --json  # any audio file, not saved to history
 vtt start && sleep 5 && vtt stop --json   # record from the mic, print the text, save to history
 vtt history list --limit 3 --json
 vtt settings update --language es --json
+vtt settings update --voice-commands true --voice-start "start dictation, empezar dictado" --json
+vtt voice say "stop dictation" --json     # a recognized phrase, as if heard (voice commands on)
+vtt voice hear /tmp/start.aiff --json     # test copies with APP_FAKE_MIC: play a file into the listener
 vtt mcp                                   # the same commands as an MCP server on stdin/stdout
 ```
 
@@ -53,11 +57,13 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 app not running. The skill fo
 | Unit tests | `tools/test.sh .` | 24 tests (transcript cleanup, history format, request, settings, local model) pass |
 | Self-test | `tools/selftest.sh` | 51 checks pass, with a fake mic and transcriber |
 | End to end | `tools/e2e.sh` | 20 checks pass against the real API and the local model: `say` clips in English and Spanish, silence, CLI, MCP, restart |
+| Voice commands | `tools/voice-e2e.sh` | 20 checks pass with no microphone: `say` clips in English and Spanish through the real listener (Apple's on-device speech) and Parakeet. `--mic` plays them through the speakers into the real microphone (not run yet) |
 | Agent CLI | BAMA's `check-agent-cli.sh` | PASS |
 | Snapshots | `tools/snap.sh` | 6 HUD states and Settings, light and dark, judged by eye |
 | Grid | `tools/grid-lint.sh`, `tools/check-layout.swift` | PASS |
 
-Not covered by an automated check: the real microphone (`tools/e2e.sh --mic` records 3 s) and the real ⌃. press.
+Not covered by an automated check: the real microphone (`tools/e2e.sh --mic` records 3 s; `tools/voice-e2e.sh --mic`
+for voice commands) and the real ⌃. press.
 
 ## Review
 

@@ -6,6 +6,7 @@ import VoiceToTextKit
 //   APP_STORE=<folder> VoiceToText    use another folder for history and settings (tests, experiments)
 //   APP_SNAPSHOT=<dir> VoiceToText    save PNGs of the HUD states and Settings in light and dark, then quit
 //   APP_FAKE_MIC=<file> (with APP_STORE)  the "microphone" plays that audio file (tools/latency.sh, tools/voice-e2e.sh)
+//   APP_NO_PASTE=1 (with APP_STORE)       never presses ⌘V: the text only goes to the clipboard (tools/voice-e2e.sh --mic)
 //   APP_SEED=1 VoiceToText            fill an empty /tmp store with sample history (tools/snap.sh)
 //   VoiceToText --selftest            run the self-test on a /tmp store and quit with 0 or 1 (tools/selftest.sh)
 //   vtt help                          the agent CLI (Agent/, linked to ~/.local/bin/vtt by build.sh)
@@ -83,6 +84,8 @@ final class Services {
                                 voiceSource: fakeMic == nil ? MicRecorder() : FakeVoiceMic(), recognizer: AppleSpeechRecognizer())
         // A fake microphone needs no permission: a spoken start is not sent to Settings for one.
         if fakeMic != nil { services.dictation.blocked = { false } }
+        // A test copy that hears the real room (tools/voice-e2e.sh --mic) must not type into your apps.
+        if Store.isOverridden, ProcessInfo.processInfo.environment["APP_NO_PASTE"] != nil { services.dictation.paster.postsPaste = false }
         return services
     }
 

@@ -23,6 +23,7 @@ this repo ([below](#legacy-hammerspoon--bash-version)).
 
 - **One shortcut**, ⌃. to start and ⌃. to stop. Works in any app. Change it in Settings › Shortcut › Change… (Reset goes back to ⌃.).
 - **Pastes at the cursor.** The text also stays on the clipboard.
+- **Voice commands** (Settings, off by default): say "start dictation" to start and "stop dictation" to stop and paste, with no key and no click. See [Voice commands](#voice-commands).
 - **Two kinds of model:**
   - OpenAI: `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1`.
   - Local, no key, no network, no cost:
@@ -63,6 +64,7 @@ this repo ([below](#legacy-hammerspoon--bash-version)).
 | Keychain | None (no prompt) | Reads the OpenAI key through `/usr/bin/security` | Uses `OPENAI_API_KEY` from the environment, or the local model |
 | Login item (optional) | Settings › Open at Login | Start with your Mac | Open the app yourself |
 | Network | None | Only the OpenAI models send audio, to `api.openai.com` | The local model works offline |
+| Voice commands (optional) | Settings › Voice Commands. No new prompt: it uses the Microphone above, and asks for it if it never did | To hear the phrases. The words are recognized by Apple's on-device speech, which needs no Speech Recognition permission. The first time, macOS downloads its speech model for your languages | Off: nothing listens. On with the Microphone denied: Settings says "Not listening" with an Open Settings button |
 
 > [!WARNING]
 > **Rebuilds reset permissions.** Without an Apple Development certificate the app is signed ad hoc, so every rebuild is a
@@ -220,10 +222,35 @@ tools/latency.sh --file-mic                  # whisper-cli vs the loaded model v
 | Copy an earlier transcript | Menu › Recent › click one of the last 5 |
 | See all transcripts | Menu › Open History |
 
+### Voice commands
+
+Off by default. Turn on **Settings › Voice Commands** (or Menu › Voice Commands, or
+`vtt settings update --voice-commands true`). Turning it off releases the microphone at once.
+
+| Say | It does | Default phrases |
+|---|---|---|
+| Start | Starts a dictation, as the shortcut does (Tink, the pill, the menu bar) | "start dictation", "empezar dictado" |
+| Stop | Stops, transcribes and pastes. The phrase and anything after it are left out of the text | "stop dictation", "terminar dictado" |
+| Cancel | Throws the recording away | "cancel dictation", "cancelar dictado" |
+
+- **Start** must be said alone, after a pause: "I told him to start dictation tomorrow" starts nothing.
+- **Stop** and **cancel** work at the end of what you say, then a short pause (about half a second): "…see you
+  tomorrow. Stop dictation." A phrase in the middle of a sentence is only words.
+- Change the phrases in Settings › Voice Commands › Phrases (several per command, separated by commas, two words or
+  more each). Spanish and English both work at once: the listener uses your dictation language, your Mac's languages,
+  and English, two at most.
+- The shortcut keeps working. A dictation started with ⌃. can be stopped by voice, and the other way round.
+- While it is on, **the microphone stays open** (macOS shows its orange dot). Audio never leaves your Mac for this:
+  only a short clip after you say something and pause is recognized, on the Mac, and it is not saved. With a Bluetooth
+  headset as the input, an open microphone keeps it in call mode (lower music quality).
+- The dictation itself is still transcribed by the model you chose.
+
 ### From the shell or an agent: `vtt`
 
 ```sh
-vtt status --json                         # state, model, language, key / mic / Accessibility / localModel, history count
+vtt status --json                         # state, model, language, key / mic / Accessibility / localModel, history count, voice
+vtt settings update --voice-commands true --voice-stop "stop dictation, fin del dictado" --json
+vtt voice say "start dictation" --json    # act on a phrase as if it was just heard (no microphone)
 vtt transcribe ~/Desktop/memo.m4a --json  # any audio file (m4a, mp3, wav, …), not saved to history
 vtt start && sleep 5 && vtt stop --json   # record from the mic, print the text, save to history
 vtt stop --paste --json                   # …and paste it into the front app
@@ -243,7 +270,7 @@ Everything lives in `~/Library/Application Support/voice-to-text/`:
 | File | What | Kept |
 |---|---|---|
 | `history.md` | Every transcript (`## yyyy-MM-dd HH:mm:ss`, blank line, text) | Forever, append-only |
-| `settings.json` | Model, language, sounds | |
+| `settings.json` | Model, language, sounds, voice commands and their phrases | |
 | `last-recording.m4a` | The latest recording, for Retry | Replaced on the next one |
 | `models/` | Local model files | Until you delete them |
 | `agent.sock` | Socket for `vtt` | While the app runs |
@@ -259,6 +286,8 @@ your Mac.
 | Text is copied but not pasted | Accessibility is off, usually after a rebuild. Check `vtt status --json` for `"accessibility": false`. Run `tccutil reset Accessibility com.jmavila.voicetotext`, then turn VoiceToText on again in System Settings › Privacy & Security › Accessibility (Device Control and Data Access on macOS 27). An old entry whose switch won't stay on needs this reset. |
 | Nothing happens on ⌃. | Is the menu bar icon there? If Settings says "Another app uses ⌃.", turn the shortcut off in that app (for example the Hammerspoon version) and press Try Again. |
 | "Nothing heard" | Microphone not granted, or you talked before the Tink. |
+| A voice command is not heard | `vtt status --json` › `voice`: `status` must be `listening` (`needsMicrophone`: allow the Microphone; `failed`: the speech model did not download, press Try Again in Settings). Say start alone after a pause, and stop a little before going quiet. `voice.lastCommand` shows the last one heard. |
+| The stop phrase is in the pasted text | The dictation model wrote it very differently from the phrase. Pick a phrase it spells reliably (Settings › Voice Commands › Phrases). |
 | "No OpenAI key" | Add the key (see [Set up](#set-up)), or switch to the local model. |
 | "The local model is not downloaded" / "needs whisper.cpp" | Run `VoiceToText/tools/get-model.sh`. |
 | "API error 401" | Key invalid or revoked; replace it. |

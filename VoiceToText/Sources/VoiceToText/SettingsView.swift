@@ -153,6 +153,7 @@ struct SettingsView: View {
                     Text("Hide Icon When Idle")
                     Text("It shows while dictating. Open VoiceToText again for Settings.")
                 }
+                VoiceRows(dictation: dictation, permissions: permissions, voice: voice)
                 Toggle("Open at Login", isOn: Binding(get: { login.isEnabled }, set: { login.set($0) }))
                 if login.needsApproval || login.error != nil {
                     Text(login.error ?? "Allow VoiceToText in System Settings › General › Login Items.")
@@ -160,8 +161,6 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-
-            VoiceSection(dictation: dictation, permissions: permissions, voice: voice)
 
             Section {
                 LabeledContent("OpenAI key") {
@@ -246,8 +245,8 @@ struct SettingsView: View {
     }
 }
 
-/// Voice command mode: the switch, whether it hears, and the phrases.
-private struct VoiceSection: View {
+/// Voice command mode: the switch and, while it is on, whether it hears and the phrases.
+private struct VoiceRows: View {
     @Bindable var dictation: Dictation
     let permissions: Permissions
     let voice: VoiceControl
@@ -255,41 +254,63 @@ private struct VoiceSection: View {
     @ViewState private var drafts: [VoiceCommand: String] = [:]
 
     var body: some View {
-        Section {
-            Toggle(isOn: $dictation.settings.voiceCommands) {
-                Text("Voice Commands")
-                Text("Say a phrase to start and stop, hands free. The microphone stays on, and the words are checked on this Mac.")
-            }
-            if dictation.settings.voiceCommands {
-                LabeledContent("Listening") {
-                    switch voice.status {
-                    case .listening: Status(ok: true, text: "On")
-                    case .off: Status(ok: false, text: "Off")
-                    case .preparing: Loading(text: "Getting the speech model…")
-                    case .failed(let reason): Failed(reason: reason, retry: voice.tryAgain)
-                    case .needsMicrophone:
-                        HStack(spacing: Space.sm) {
-                            Status(ok: false, text: "Needs the Microphone")
-                            Button(permissions.fixTitle(.microphone)) { permissions.fix(.microphone) }
-                        }
+        @Bindable var voice = voice
+        Toggle(isOn: $dictation.settings.voiceCommands) {
+            Text("Voice Commands")
+            Text(caption)
+        }
+        if dictation.settings.voiceCommands {
+            // What stops it from listening, with the button that fixes it.
+            switch voice.status {
+            case .needsMicrophone:
+                LabeledContent("Microphone") {
+                    HStack(spacing: Space.sm) {
+                        Status(ok: false, text: "Not allowed")
+                        Button(permissions.fixTitle(.microphone)) { permissions.fix(.microphone) }
                     }
                 }
+            case .failed(let reason):
+                LabeledContent("Speech model") { Failed(reason: reason, retry: voice.tryAgain) }
+            case .off, .preparing, .listening:
+                EmptyView()
+            }
+            DisclosureGroup(isExpanded: $voice.showsPhrases) {
                 ForEach(VoiceCommand.allCases, id: \.self) { command in
                     TextField(Self.title(command), text: draft(command), prompt: Text(command == .cancel ? "None" : ""))
+                        .padding(.top, Space.sm)
                 }
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                 }
-            }
-        } header: {
-            Text("Voice Commands")
-        } footer: {
-            if dictation.settings.voiceCommands {
-                Text("Several phrases: separate them with commas. Say start alone, after a pause. Stop and cancel work at the end of what you say, and are left out of the text.")
+                Text("Several phrases: separate them with commas. Say start alone, after a pause. Stop and cancel end what you say, and are left out of the text.")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, Space.sm)
+            } label: {
+                LabeledContent("Phrases") {
+                    Text(summary).foregroundStyle(.secondary)
+                }
             }
         }
+    }
+
+    /// Under the switch: what it does, or, while on, whether it hears.
+    private var caption: String {
+        guard dictation.settings.voiceCommands else { return "Say a phrase to start and stop. Keeps the microphone on." }
+        return switch voice.status {
+        case .listening: "Listening. The microphone stays on."
+        case .off, .preparing: "Getting the speech model…"
+        case .needsMicrophone: "Not listening: the microphone is not allowed."
+        case .failed: "Not listening: the speech model did not load."
+        }
+    }
+
+    /// The first way to start and to stop.
+    private var summary: String {
+        let phrases = dictation.settings.voicePhrases
+        return [phrases.start.first, phrases.stop.first].compactMap { $0 }.joined(separator: " · ")
     }
 
     static func title(_ command: VoiceCommand) -> String {

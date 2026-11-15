@@ -6,7 +6,7 @@ import VoiceToTextKit
 ///   APP_STORE=/tmp/VoiceToText-test.store APP_SEED=1 APP_SNAPSHOT=/tmp/VoiceToText-shots ~/Applications/VoiceToText.app/Contents/MacOS/VoiceToText
 /// drives a real dictation with the fake mic and transcriber and writes
 /// hud-<state>-light.png and -dark.png for every HUD state, then
-/// settings-light.png and -dark.png (and settings-custom-, settings-recording-),
+/// settings-light.png and -dark.png (and settings-voice-, settings-voice-phrases-, settings-voice-denied-, settings-custom-, settings-recording-),
 /// then quits. Each PNG gets a
 /// <name>-layout.json with the grid probes (tools/check-layout.swift).
 /// APP_SNAPSHOT_PAGES=hud,settings limits the groups.
@@ -102,11 +102,32 @@ enum Snapshot {
                 }
             }
             if wanted("settings") {
+                // The test copy's own grants don't matter: the same shots on every Mac. (settings-voice-denied has one missing.)
+                services.permissions.accessibility = true
+                services.permissions.microphone = .granted
                 for mode in ["light", "dark"] {
                     setAppearance(mode)
                     services.settingsWindow.show()
                     await pause(1)
                     capture(to: "\(dir)/settings-\(mode).png", window: services.settingsWindow.nsWindow)
+                    // S-020: voice commands on and listening, then with the microphone not allowed.
+                    let microphone = services.permissions.microphone
+                    dictation.settings.voiceCommands = true
+                    await pause(0.8)
+                    capture(to: "\(dir)/settings-voice-\(mode).png", window: services.settingsWindow.nsWindow)
+                    services.voice.showsPhrases = true
+                    await pause(0.5)
+                    capture(to: "\(dir)/settings-voice-phrases-\(mode).png", window: services.settingsWindow.nsWindow)
+                    services.voice.showsPhrases = false
+                    (services.voice.source as? FakeVoiceMic)?.usesMicrophone = true
+                    services.permissions.microphone = .denied
+                    await services.voice.sync().value
+                    await pause(0.5)
+                    capture(to: "\(dir)/settings-voice-denied-\(mode).png", window: services.settingsWindow.nsWindow)
+                    (services.voice.source as? FakeVoiceMic)?.usesMicrophone = false
+                    services.permissions.microphone = microphone
+                    dictation.settings.voiceCommands = false
+                    await pause(0.5)
                     // A model that did not load: why, and Try Again.
                     services.permissions.parakeet = .failed("Parakeet: The Internet connection appears to be offline.")
                     await pause(0.5)
