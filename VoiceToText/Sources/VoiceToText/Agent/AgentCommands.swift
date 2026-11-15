@@ -176,6 +176,7 @@ extension Services {
             "locales": voice.locales,
             "phrases": AgentCommands.voicePhrases(dictation.settings.voicePhrases),
             "checked": voice.checked,
+            "lastHeard": voice.lastHeard,
         ]
         if case .failed(let reason) = voice.status { status["error"] = reason }
         if let command = voice.lastCommand { status["lastCommand"] = AgentCommands.voiceCommand(command) }

@@ -14,9 +14,11 @@ public struct VoicePhrases: Codable, Equatable, Sendable {
 
     /// Two words each, with "dictation"/"dictado": rare as a whole sentence, and
     /// rare at the end of one, so normal speech does not set them off.
-    public static let standard = VoicePhrases(start: ["start dictation", "empezar dictado"],
+    /// Apple's Spanish model often hears "empezar dictado" said at speed as "empezar el dictado"
+    /// (measured through a real microphone), so each Spanish phrase also has its "el" form.
+    public static let standard = VoicePhrases(start: ["start dictation", "empezar dictado", "empezar el dictado"],
                                               stop: ["stop dictation", "terminar dictado", "termina el dictado"],
-                                              cancel: ["cancel dictation", "cancelar dictado"])
+                                              cancel: ["cancel dictation", "cancelar dictado", "cancelar el dictado"])
 
     public init(start: [String], stop: [String], cancel: [String]) {
         self.start = start

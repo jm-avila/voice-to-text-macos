@@ -168,6 +168,8 @@ final class VoiceControl {
     private(set) var lastCommand: Command?
     /// The speech locales in use ("es-ES", "en-US").
     private(set) var locales: [String] = []
+    /// What the last utterance was heard as, in each locale, command or not (memory only, for `vtt status`).
+    private(set) var lastHeard: [String] = []
     /// Utterances checked for a command since the app started.
     private(set) var checked = 0
     /// Settings shows the phrases' fields (closed until asked for: the window stays short).
@@ -263,6 +265,7 @@ final class VoiceControl {
         // The microphone changed hands while it was recognized: it belongs to an older turn.
         guard ear.turn == heard.turn else { return }
         checked += 1
+        lastHeard = texts
         await act(on: texts, whole: heard.mode == .whole)
     }
 

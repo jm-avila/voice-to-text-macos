@@ -46,7 +46,9 @@ import Testing
     @Test func whileRecordingTheUtteranceEndsWithStopOrCancel() {
         #expect(heard("Move our sync to Thursday at 4. Stop dictation.", whole: false) == .stop)
         #expect(heard("mueve la reunión al jueves, terminar dictado", whole: false) == .stop)
-        // How Apple's Spanish model hears "terminar dictado" said at speed through a real microphone.
+        // How Apple's Spanish model hears the phrases said at speed through a real microphone.
+        #expect(heard("Empezar el dictado", whole: true) == .start)
+        #expect(heard("Esto no vale, cancelar el dictado.", whole: false) == .cancel)
         #expect(heard("Envía el informe al equipo antes del viernes termina el dictado.", whole: false) == .stop)
         #expect(VoiceMatcher.trim("Envía el informe al equipo antes del viernes, termina el dictado.", stop: phrases.stop) == "Envía el informe al equipo antes del viernes")
         #expect(heard("Stop dictation", whole: false) == .stop)
