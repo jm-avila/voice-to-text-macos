@@ -223,6 +223,16 @@ final class VoiceControl {
         return enqueue { await self.apply() }
     }
 
+    /// Another microphone: the idle one closes and opens again on it. A dictation's recorder reads the
+    /// choice when it opens, so one that is recording keeps its mic.
+    func reopen() {
+        enqueue {
+            guard self.idleOpen else { return }
+            await self.closeIdle()
+            await self.apply()
+        }
+    }
+
     /// Loads the speech model again after it failed (Settings' Try Again).
     func tryAgain() {
         failed = nil

@@ -226,7 +226,7 @@ struct Transcriber {
 struct Settings {
     @Test("Settings survive a save and a load")
     func roundTrip() throws {
-        let settings = DictationSettings(model: "whisper-1", language: "es", sounds: false, clickToDictate: true, hideWhenIdle: true)
+        let settings = DictationSettings(model: "whisper-1", language: "es", sounds: false, clickToDictate: true, microphone: "BuiltInMicrophoneDevice")
         #expect(DictationSettings.decode(try settings.encoded()) == settings)
         #expect(settings.languageCode == "es")
         #expect(DictationSettings().languageCode == nil)
@@ -239,9 +239,26 @@ struct Settings {
     func lenient() {
         #expect(DictationSettings.decode(Data(#"{"language":"ca"}"#.utf8)) == DictationSettings(language: "ca"))
         let old = DictationSettings.decode(Data(#"{"model":"whisper-1","sounds":false}"#.utf8))
-        #expect(!old.clickToDictate && !old.hideWhenIdle)
+        #expect(!old.clickToDictate && old.microphone.isEmpty)
         #expect(DictationSettings.decode(Data("not json".utf8)) == DictationSettings())
         #expect(DictationSettings.decode(nil) == DictationSettings())
+    }
+
+    @Test("The standard phrases are not saved, and an older version's standard ones load as today's")
+    func phrasesFollowTheStandard() throws {
+        let saved = String(decoding: try DictationSettings().encoded(), as: UTF8.self)
+        #expect(!saved.contains("voicePhrases"))
+        // What 1f4e240 saved for someone who never changed them: they get "empezar el dictado" too.
+        let older = #"{"voicePhrases":{"start":["start dictation","empezar dictado"],"stop":["stop dictation","terminar dictado","termina el dictado"],"cancel":["cancel dictation","cancelar dictado"]}}"#
+        #expect(DictationSettings.decode(Data(older.utf8)).voicePhrases == .standard)
+        // Phrases the person chose are kept, through a save and a load.
+        let own = DictationSettings(voicePhrases: VoicePhrases(start: ["hey computer"], stop: ["thanks computer"], cancel: []))
+        #expect(DictationSettings.decode(try own.encoded()).voicePhrases == own.voicePhrases)
+    }
+
+    @Test("An old file with hideWhenIdle still loads: the icon always shows now")
+    func hideWhenIdleIsIgnored() {
+        #expect(DictationSettings.decode(Data(#"{"hideWhenIdle":true,"language":"es"}"#.utf8)) == DictationSettings(language: "es"))
     }
 }
 

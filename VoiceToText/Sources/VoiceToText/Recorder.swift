@@ -49,6 +49,12 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
     /// for the queue, which can be busy opening a new mic for seconds.
     private let lastLevel = Atomic<UInt32>(0)
     private var configurationObserver: NSObjectProtocol?
+    /// The chosen microphone's UID ("" for the system's), read each time the mic opens.
+    private let device: @Sendable () -> String
+
+    init(device: @escaping @Sendable () -> String = { "" }) {
+        self.device = device
+    }
 
     static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
 
@@ -86,15 +92,7 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
                     }
                     self.onAudio = onAudio
                     self.written = 0
-                    let engine = AVAudioEngine()
-                    self.engine = engine
-                    try self.listen(engine)
-                    // A headset plugged in or out stops the engine: listen to the new mic.
-                    self.configurationObserver = NotificationCenter.default.addObserver(
-                        forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
-                        // Removed in close(), so holding the recorder here is not a cycle.
-                        self.queue.async { self.restart() }
-                    }
+                    try self.startEngine()
                     continuation.resume()
                 } catch {
                     self.close()
@@ -102,6 +100,26 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// On the queue: a new engine on the chosen microphone (the system's when none is chosen or
+    /// it is unplugged), its tap, and a watch for device changes.
+    private func startEngine() throws {
+        let engine = AVAudioEngine()
+        self.engine = engine
+        // A headset plugged in or out stops the engine: listen to the new mic. Watched before it
+        // starts, so an engine that fails to start mid-switch still hears the switch finish.
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+            // Removed in close(), so holding the recorder here is not a cycle.
+            self.queue.async { self.restart() }
+        }
+        // Before the input's format is read: the format is the device's.
+        if var id = Microphones.deviceID(uid: device()), let unit = engine.inputNode.audioUnit {
+            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                 &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+        }
+        try listen(engine)
     }
 
     /// On the queue: a tap in the mic's own format, and a converter from it to 16 kHz mono.
@@ -122,12 +140,23 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
         try engine.start()
     }
 
+    /// On the queue: a fresh engine, so a chosen mic that was unplugged falls back to the system's
+    /// and one plugged back in is picked up. The file and `onAudio` carry on.
     private func restart() {
         guard let engine else { return }
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        configurationObserver = nil
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        // A new mic that will not start ends the recording; the file keeps what was said.
-        if (try? listen(engine)) == nil { engine.inputNode.removeTap(onBus: 0) }
+        // A mic still switching (AirPods going to call mode) may not start yet: try again in a moment,
+        // until it does or the recording closes. The file keeps what was said.
+        if (try? startEngine()) == nil, let failed = self.engine {
+            failed.inputNode.removeTap(onBus: 0)
+            failed.stop()
+            queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                if self?.engine === failed { self?.restart() }
+            }
+        }
     }
 
     /// On the queue: resample, append to the file, hand to the stream, measure the level.

@@ -30,7 +30,7 @@ final class SettingsWindow {
     private func make() -> NSWindow {
         let services = services()
         let root = SettingsView(dictation: services.dictation, permissions: services.permissions, voice: services.voice,
-                                hotkeys: services.hotkeys, recorder: services.shortcutRecorder, login: services.loginItem,
+                                microphones: services.microphones, hotkeys: services.hotkeys, recorder: services.shortcutRecorder, login: services.loginItem,
                                 reloadModel: { services.syncServer() })
             .themed()
             .noInitialFocus()
@@ -77,6 +77,7 @@ struct SettingsView: View {
     @Bindable var dictation: Dictation
     let permissions: Permissions
     let voice: VoiceControl
+    let microphones: Microphones
     let hotkeys: HotkeyCenter
     let recorder: ShortcutRecorder
     let login: LoginItem
@@ -141,6 +142,7 @@ struct SettingsView: View {
                 Picker("Language", selection: $dictation.settings.language) {
                     ForEach(DictationSettings.languages, id: \.self) { Text(Self.languageName($0)).tag($0) }
                 }
+                MicrophoneRow(dictation: dictation, microphones: microphones)
                 Toggle(isOn: $dictation.settings.sounds) {
                     Text("Sounds")
                     Text("Tink when the mic is live, Pop when it stops.")
@@ -148,10 +150,6 @@ struct SettingsView: View {
                 Toggle(isOn: $dictation.settings.clickToDictate) {
                     Text("Click Icon to Dictate")
                     Text("Right-click or ⌥-click the icon for the menu.")
-                }
-                Toggle(isOn: $dictation.settings.hideWhenIdle) {
-                    Text("Hide Icon When Idle")
-                    Text("It shows while dictating. Open VoiceToText again for Settings.")
                 }
                 VoiceRows(dictation: dictation, permissions: permissions, voice: voice)
                 Toggle("Open at Login", isOn: Binding(get: { login.isEnabled }, set: { login.set($0) }))
@@ -390,5 +388,30 @@ struct KeyCap: View {
             .padding(.horizontal, Space.sm)
             .padding(.vertical, 2)
             .background(.quaternary, in: .rect(cornerRadius: 4))
+    }
+}
+
+/// Which microphone to record from: the one macOS uses, or one picked here.
+/// A Bluetooth headset gets a note: it opens slowly and plays at call quality while it records.
+private struct MicrophoneRow: View {
+    @Bindable var dictation: Dictation
+    let microphones: Microphones
+
+    var body: some View {
+        let chosen = dictation.settings.microphone
+        let using = microphones.using(chosen)
+        Picker(selection: $dictation.settings.microphone) {
+            Text(microphones.systemDefault.map { "System Default (\($0.name))" } ?? "System Default").tag("")
+            Divider()
+            ForEach(microphones.all, id: \.uid) { Text($0.name).tag($0.uid) }
+            if !chosen.isEmpty, microphones.name(chosen) == nil {
+                Text("Not connected: using the system default").tag(chosen)
+            }
+        } label: {
+            Text("Microphone")
+            if using?.isBluetooth == true {
+                Text("Bluetooth: about 3 s to open, and call-quality sound.")
+            }
+        }
     }
 }

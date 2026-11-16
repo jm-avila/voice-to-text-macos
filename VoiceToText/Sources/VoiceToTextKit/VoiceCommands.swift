@@ -20,6 +20,14 @@ public struct VoicePhrases: Codable, Equatable, Sendable {
                                               stop: ["stop dictation", "terminar dictado", "termina el dictado"],
                                               cancel: ["cancel dictation", "cancelar dictado", "cancelar el dictado"])
 
+    /// What older versions saved as the standard phrases. Loaded, they become today's `standard`.
+    static let earlierStandards = [
+        VoicePhrases(start: ["start dictation", "empezar dictado"], stop: ["stop dictation", "terminar dictado"],
+                     cancel: ["cancel dictation", "cancelar dictado"]),
+        VoicePhrases(start: ["start dictation", "empezar dictado"], stop: ["stop dictation", "terminar dictado", "termina el dictado"],
+                     cancel: ["cancel dictation", "cancelar dictado"]),
+    ]
+
     public init(start: [String], stop: [String], cancel: [String]) {
         self.start = start
         self.stop = stop

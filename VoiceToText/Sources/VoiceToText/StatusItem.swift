@@ -10,8 +10,8 @@ import VoiceToTextKit
 ///                     would repeat macOS's orange mic indicator next to it
 ///   three dots        transcribing, one lit at a time
 ///   checkmark / ✕     for a moment after a paste or copy, or a failure
-/// Settings can make a click dictate (right-click or ⌥-click opens the menu)
-/// and hide the icon while idle. An audio file dropped on it is transcribed and copied.
+/// It always shows while the app runs, so Settings is a click away. Settings can make a click
+/// dictate (right-click or ⌥-click opens the menu). An audio file dropped on it is transcribed and copied.
 final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
@@ -73,8 +73,6 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     func refresh() {
         let settings = dictation.settings
         if !menuIsOpen { item.menu = settings.clickToDictate ? nil : menu }
-        let busy = dictation.state != .idle || dictation.notice != nil
-        item.isVisible = busy || hasFailureDot || needsAccess || !settings.hideWhenIdle
         updateTimer()
         redraw()
     }

@@ -30,11 +30,12 @@ this repo ([below](#legacy-hammerspoon--bash-version)).
     - **Parakeet Ultra** through FluidAudio, on the Neural Engine. The default and the fastest: text 0.07 s after you
       let go of a short dictation, 0.18 s after 23 s.
     - **Whisper large-v3-turbo** through whisper.cpp.
+- **Microphone** (Settings): the one macOS uses (System Settings › Sound › Input, the default) or one you pick. A picked one that is unplugged falls back to the system's. Bluetooth mics (AirPods) take about 3 s to open and switch the headset to call quality; the Mac's own mic or a USB one opens in about 0.3 s.
 - **Any language** the model supports. Detects the language by default, or set one (English, Spanish, Catalan, French, German, Italian, Portuguese).
 - **A small pill at the bottom of the screen** while dictating, with a level meter and a timer, then "Pasted", "Copied" or the error. It never takes focus, so the text lands in the app you were typing in.
 - **Menu bar icon** that shows the state: a waveform when ready, the input level and a timer while recording (not a second mic next to macOS's orange one), three moving dots while transcribing, then ✓ or ✕ for a moment. A red dot stays after a failed try until you open the menu.
   - **Click Icon to Dictate** (Settings, off by default): a click starts and stops; right-click or ⌥-click opens the menu.
-  - **Hide Icon When Idle** (Settings, off by default): the icon shows only while dictating or after a failure. Open the app again for Settings.
+  - The icon always shows while the app runs, so Settings is one click away.
   - **Drop an audio or video file** on the icon to transcribe it: the text is copied and saved to history.
 - The menu has:
   - Start Dictation, Stop and Paste, Cancel Recording, and Retry Last Recording (re-sends it after an error).

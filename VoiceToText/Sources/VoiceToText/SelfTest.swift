@@ -319,26 +319,45 @@ enum SelfTest {
         check("S-012 a good try after a failure has no dot", !icon.hasFailureDot && dictation.lastError == nil)
         await wait(1.5)
         check("S-012 the icon shows by default, and a click opens the menu", icon.isShown && !icon.clickDictates)
-        let menuSettings = result(await agent("settings update", ["click-to-dictate": "true", "hide-when-idle": "true"]))
-        check("S-012 settings update turns on click to dictate and hide when idle",
-              menuSettings?["clickToDictate"] as? Bool == true && dictation.settings.hideWhenIdle
-                && Store(directory: store.directory).loadSettings().clickToDictate)
-        check("S-012 a click dictates, and the idle icon hides", icon.clickDictates && !icon.isShown)
+        let menuSettings = result(await agent("settings update", ["click-to-dictate": "true"]))
+        check("S-012 settings update turns on click to dictate",
+              menuSettings?["clickToDictate"] as? Bool == true && Store(directory: store.directory).loadSettings().clickToDictate)
+        check("S-012 a click dictates, and the idle icon still shows", icon.clickDictates && icon.isShown)
         try? await dictation.start()
-        check("S-012 the hidden icon shows while recording", icon.isShown)
+        check("S-012 the icon shows while recording", icon.isShown)
         await dictation.cancel()
         await wait(1.5)
-        check("S-012 and hides again after", !icon.isShown)
+        check("S-012 and stays after it, so Settings is a click away", icon.isShown)
         transcriber.reply = .failure(TranscriptionError.api(status: 500, message: "Server down"))
         try? await dictation.start()
         _ = try? await dictation.stop(paste: true)
         await wait(4.5)
-        check("S-012 a failure keeps the hidden icon shown, with its dot", icon.isShown && icon.hasFailureDot)
+        check("S-012 a failure shows its dot", icon.isShown && icon.hasFailureDot)
         icon.menuWillOpen(NSMenu())
         icon.menuDidClose(NSMenu())
-        check("S-012 opening the menu hides it again", !icon.isShown)
-        _ = await agent("settings update", ["click-to-dictate": "false", "hide-when-idle": "false"])
+        check("S-012 opening the menu clears the dot and keeps the icon", icon.isShown && !icon.hasFailureDot)
+        _ = await agent("settings update", ["click-to-dictate": "false"])
         check("S-012 turned off: the menu is back and the icon shows", !icon.clickDictates && icon.isShown)
+
+        // S-021 Pick the microphone.
+        check("S-021 the microphone is the system's by default", dictation.settings.microphone.isEmpty
+              && (services.inputStatus["chosen"] as? String) == "system")
+        if let mic = services.microphones.all.first {
+            let picked = result(await agent("settings update", ["microphone": mic.name]))
+            check("S-021 settings update picks a microphone by name, and it is saved",
+                  dictation.settings.microphone == mic.uid && Store(directory: store.directory).loadSettings().microphone == mic.uid
+                    && services.microphoneChoice.uid == mic.uid
+                    && ((picked?["input"] as? JSONObject)?["using"] as? String) == mic.name)
+        }
+        let unknown = result(await agent("settings update", ["microphone": "no such microphone 42"]))
+        check("S-021 an unknown microphone is refused and changes nothing", unknown == nil
+              && dictation.settings.microphone == (services.microphones.all.first?.uid ?? ""))
+        dictation.settings.microphone = "gone-device-uid"
+        check("S-021 a chosen microphone that is unplugged says so and falls back to the system's",
+              services.inputStatus["connected"] as? Bool == false
+                && (services.inputStatus["using"] as? String) == services.microphones.systemDefault?.name)
+        _ = await agent("settings update", ["microphone": "system"])
+        check("S-021 system goes back to the one macOS uses", dictation.settings.microphone.isEmpty && services.microphoneChoice.uid.isEmpty)
         // A file dropped on the icon.
         check("S-012 a drop takes audio, MP4 and QuickTime files only",
               StatusItem.audioFile(URL(fileURLWithPath: "/tmp/a.m4a")) && StatusItem.audioFile(URL(fileURLWithPath: "/tmp/a.mp3"))

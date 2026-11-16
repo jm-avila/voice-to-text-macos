@@ -8,8 +8,8 @@ version one folder up (`../SPEC.md`) and shares its files.
 
 - `Sources/VoiceToText/` the app.
   - `Dictation.swift` the one state machine. A private `Phase` enum (idle, priming, starting, recording, transcribing) holds each state's data, so stray flags can't disagree; `state` is what the person sees (priming, the unseen early mic, shows as idle). `allows(_:)` is the one table of what each state permits; entry points check it and `vtt status` lists it as `actions`. A notice shows only when back to idle. Cancel while transcribing stops waiting and keeps it for Retry; `retryable` says what Retry resends (the recording or a dropped file). Hotkey, menu, and CLI all go through it.
-  - `Recorder.swift` the mic (`AudioRecording`), `SystemHooks.swift` hotkey, permissions, ⌘V.
-  - `StatusItem.swift` the menu bar icon (level + timer, dots, ✓/✕, failure dot; click to dictate, hide when idle, file drop) and menu, `HUD.swift` the floating pill, `SettingsView.swift` the one Settings window.
+  - `Recorder.swift` the mic (`AudioRecording`), `Microphones.swift` the input devices (Core Audio) and the saved choice, `SystemHooks.swift` hotkey, permissions, ⌘V.
+  - `StatusItem.swift` the menu bar icon (level + timer, dots, ✓/✕, failure dot; click to dictate, file drop; always visible) and menu, `HUD.swift` the floating pill, `SettingsView.swift` the one Settings window.
   - `VoiceControl.swift` voice command mode (optional, off by default): `VoiceControl` (on/off, status, the speech model, the idle mic), `VoiceEar` (audio in, utterances out), `ListeningRecorder` (wraps the dictation's recorder: the listener closes its mic before the recorder opens, hears the recorder's audio for the stop phrase, and reopens after). A heard command goes to `Dictation.hear`, which checks `allows(_:)`.
   - `App.swift` wires `Services` (live, or `testing()` with the fakes in `Fakes.swift`).
   - `Agent/` the `vtt` CLI, its socket, and the MCP server. Commands live in `Agent/AgentCommands.swift`.
@@ -17,7 +17,7 @@ version one folder up (`../SPEC.md`) and shares its files.
 - `Package.swift` a Swift package. There is no Xcode project.
 - `build.sh` builds, signs (ad hoc), installs `~/Applications/VoiceToText.app`, and links `~/.local/bin/vtt`.
 - `tools/draw_icon.swift` the icon, drawn in code. `build.sh` turns it into `Resources/AppIcon.icns`.
-- `docs/` the brief and the user stories (S-001…S-020).
+- `docs/` the brief and the user stories (S-001…S-021).
 
 ## Files
 
@@ -35,6 +35,8 @@ version one folder up (`../SPEC.md`) and shares its files.
   - The mic: one engine at a time. Idle, a second `MicRecorder` with no file (`listen`/`hush`). `ListeningRecorder.start` waits for `VoiceControl.recorderWillOpen` (closes the idle mic), then the dictation's audio also goes to the ear; `stop`/`cancel` call `recorderDidClose` (not waited for: the text never waits for the idle mic). Changes of the mic run one at a time on `VoiceControl`'s queue.
   - Trimming: a voice stop passes the stop phrases to `Dictation.stop(paste:trimming:)`; `VoiceMatcher.trim` cuts the phrase and what follows from the final text (the same words within the last words, else a tail that sounds alike). Retry of that recording trims too. A hotkey stop never trims.
   - `vtt status` › `voice`: `enabled`, `listening`, `status` (off, preparing, listening, needsMicrophone, failed), `permission`, `locales`, `phrases`, `checked`, `lastHeard` (the last utterance as each locale heard it, command or not), `lastCommand`. `vtt voice say <text>` acts on a phrase with no audio; `vtt voice hear <file>` plays a file into the listener of a test copy started with `APP_FAKE_MIC` (its idle mic is a `FakeVoiceMic`).
+- Microphone: `microphone` in settings.json, a Core Audio UID ("" = the system's input). Both `MicRecorder`s (dictation and the voice listener) read it from `MicrophoneChoice` each time they open and set it on the engine's input unit; an unplugged one falls back to the system's. A configuration change (device in or out, AirPods to call mode) builds a fresh engine, retried each second while it won't start. `Services.syncMicrophone` moves the idle voice listener when the device in use changes. `vtt status` › `input`: `chosen`, `connected`, `using`, `bluetooth`, `devices`. Bluetooth inputs take ~3.3 s to open (measured; built-in and MX Brio ~0.3 s).
+- Voice phrases equal to the standard ones are not saved, and an older version's saved standard set (`VoicePhrases.earlierStandards`) loads as today's, so new default aliases reach existing users.
 - `APP_STORE=<folder>` moves the store. A copy started with it never takes the global shortcut.
 - The shortcut: `shortcut` in settings.json (default ⌃.), changed in Settings (`ShortcutRecorder` in `SystemHooks.swift`). `vtt status` shows it. Modifiers alone (⌥⌘, key code `0xFFFF`) fire on release with no key or click between (`ModifierTap`); they use event monitors, so they need Accessibility. The mic opens on the press (`ModifierTap` `pressed` → `Dictation.openEarly`, unseen, at most 3 s) and is dropped silently when it turns out to be another shortcut (`spoiled` → `dropEarly`); the release adopts it. Only the real copy wires this; the self-test calls `openEarly`/`dropEarly` directly.
 

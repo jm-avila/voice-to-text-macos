@@ -94,11 +94,11 @@ Acceptance:
 Status: done
 
 ### S-012 A menu bar icon that says more
-As the user, I glance at the menu bar and see how long I've been talking and whether it worked; I can dictate with a click, hide the icon, or drop a file on it.
+As the user, I glance at the menu bar and see how long I've been talking and whether it worked; I can dictate with a click or drop a file on it, and the icon is always there for Settings.
 Acceptance:
 - [self] Recording shows the level and the time (not a mic: macOS already shows an orange one); transcribing shows dots; ✓ after a paste or copy, ✕ after a failure.
 - [self] A failure leaves a red dot until the menu opens; a good try clears it.
-- [self] Click to dictate and hide when idle are off by default, saved, and set by `vtt settings update`; a hidden icon shows while dictating and after a failure.
+- [self] Click to dictate is off by default, saved, and set by `vtt settings update`. The icon shows whenever the app runs: idle, recording, after a failure (hide when idle was removed: with it on there was no way back to Settings).
 - [self] A dropped audio or video file is transcribed, saved, and copied; other files are refused.
 - [snap] `menubar-<state>` shots for every state, with the dot.
 - [manual] A real click, right-click, ⌥-click and a file drag on the icon.
@@ -182,4 +182,13 @@ Acceptance:
 - [voice] With `say` clips and no microphone, through Apple's on-device speech and Parakeet: English and Spanish start and stop phrases, the stop phrase with no pause before it, cancel, a dictation started by `vtt start` stopped by voice, normal speech and a near miss ("Start the station") starting nothing, the stop phrase inside a sentence, and off (idle and recording).
 - [snap] Settings with Voice Commands on, with the phrases open, and with the microphone not allowed (Open Settings).
 - [manual] `tools/voice-e2e.sh --mic` (speakers into the real microphone), then by voice in a real app: start, a sentence in Spanish, stop; the hotkey still works while it listens.
+Status: done (manual check pending)
+
+### S-021 Pick the microphone
+As the user, I choose which microphone dictation and voice commands use, or leave it to macOS, so AirPods as the system input don't make every start take 3 s.
+Acceptance:
+- [unit] `microphone` is saved in settings.json ("" = the system's); an old file without it loads as the system's.
+- [self] The system's by default; `vtt settings update --microphone <name|uid|system>` picks one by name and saves it; an unknown name is refused and changes nothing; a chosen mic that is unplugged shows `connected: false` and falls back to the system's.
+- [snap] Settings with AirPods as the system's input shows the Bluetooth note (`settings-mic-bluetooth-`).
+- [manual] Time to open the mic on the built-in mic, the MX Brio and AirPods; changing the choice moves the voice command listener at once.
 Status: done (manual check pending)

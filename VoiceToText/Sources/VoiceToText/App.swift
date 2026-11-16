@@ -27,13 +27,20 @@ final class Services {
     /// Voice command mode: listens for the start, stop, and cancel phrases while it is on.
     let voice: VoiceControl
     let hud: RecordingHUD
+    /// The Mac's microphones, and the one dictation and voice commands open (settings.json `microphone`).
+    let microphones = Microphones()
+    let microphoneChoice: MicrophoneChoice
+    /// The mic the listener has open, so it reopens only when that changes.
+    private var microphoneInUse: String?
+    private var microphoneSynced = false
     private(set) var statusItem: StatusItem!
     private(set) var settingsWindow: SettingsWindow!
 
     init(recorder: AudioRecording, transcriber: Transcribing, streamer: ChunkTranscribing?, server: WhisperServer? = nil,
          parakeet: ParakeetTranscriber? = nil, sampler: SampleTranscribing? = nil, pasteboard: NSPasteboard,
-         voiceSource: VoiceAudioSource, recognizer: PhraseRecognizing) {
+         voiceSource: VoiceAudioSource, recognizer: PhraseRecognizing, microphoneChoice: MicrophoneChoice = MicrophoneChoice()) {
         store = Store()
+        self.microphoneChoice = microphoneChoice
         self.server = server
         self.parakeet = parakeet
         // The listener sits beside the recorder: it frees the mic before a dictation and hears it for the stop phrase.
@@ -50,11 +57,15 @@ final class Services {
         statusItem = StatusItem(dictation: dictation, hotkeys: hotkeys, permissions: permissions, voice: voice) { [unowned self] in settingsWindow.show() }
         voice.onChange = { [unowned self] in statusItem.refresh() }
         // Replaced in start(), which also keeps the local models in step.
-        dictation.onSettingsChange = { [unowned self] in voice.sync() }
+        dictation.onSettingsChange = { [unowned self] in
+            microphoneChoice.uid = dictation.settings.microphone
+            voice.sync()
+        }
         dictation.onChange = { [unowned self] in
             hud.refresh()
             statusItem.refresh()
         }
+        microphoneChoice.uid = dictation.settings.microphone
         dictation.ready = { [unowned self] in permissions.missing.isEmpty }
         permissions.residency = { [server, parakeet] in
             // The fakes have neither: the self-test and snapshots set them by hand.
@@ -77,11 +88,15 @@ final class Services {
         let transcriber = RoutingTranscriber(openAI: openAI, local: LocalTranscriber(server: server), parakeet: parakeet)
         // A test copy can take its "microphone" from a file (tools/latency.sh).
         let fakeMic = Store.isOverridden ? ProcessInfo.processInfo.environment["APP_FAKE_MIC"].map(URL.init(fileURLWithPath:)) : nil
-        let recorder: AudioRecording = fakeMic.map(FileRecorder.init(source:)) ?? MicRecorder()
+        // Both open the microphone chosen in Settings, read each time they open.
+        let choice = MicrophoneChoice()
+        let device: @Sendable () -> String = { choice.uid }
+        let recorder: AudioRecording = fakeMic.map(FileRecorder.init(source:)) ?? MicRecorder(device: device)
         // With it the listener's microphone is fake too: `vtt voice hear <file>` speaks into it.
         let services = Services(recorder: recorder, transcriber: transcriber, streamer: server, server: server,
                                 parakeet: parakeet, pasteboard: .general,
-                                voiceSource: fakeMic == nil ? MicRecorder() : FakeVoiceMic(), recognizer: AppleSpeechRecognizer())
+                                voiceSource: fakeMic == nil ? MicRecorder(device: device) : FakeVoiceMic(), recognizer: AppleSpeechRecognizer(),
+                                microphoneChoice: choice)
         // A fake microphone needs no permission: a spoken start is not sent to Settings for one.
         if fakeMic != nil { services.dictation.blocked = { false } }
         // A test copy that hears the real room (tools/voice-e2e.sh --mic) must not type into your apps.
@@ -124,10 +139,26 @@ final class Services {
         permissions.refresh()
     }
 
+    /// Another microphone was chosen, plugged in, or unplugged: the next dictation opens the right one,
+    /// and the voice command listener moves to it now.
+    func syncMicrophone() {
+        microphoneChoice.uid = dictation.settings.microphone
+        let using = microphones.using(dictation.settings.microphone)?.uid
+        guard !microphoneSynced || using != microphoneInUse else { return }
+        let first = !microphoneSynced
+        microphoneSynced = true
+        microphoneInUse = using
+        if !first { voice.reopen() }
+    }
+
     func start() {
         syncServer()
+        syncMicrophone()
+        microphones.follow()
+        microphones.onChange = { [unowned self] in syncMicrophone() }
         dictation.onSettingsChange = { [unowned self] in
             syncServer()
+            syncMicrophone()
             // On, off, new phrases, another language: the listener follows.
             voice.sync()
         }

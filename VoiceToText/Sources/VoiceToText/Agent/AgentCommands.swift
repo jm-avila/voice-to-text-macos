@@ -110,7 +110,7 @@ enum AgentCommands {
                               .init(name: "language", help: "a two-letter ISO 639-1 code like en or es, or auto to detect it"),
                               .init(name: "sounds", kind: .boolean, help: "Tink when the mic is live, Pop when it stops"),
                               .init(name: "click-to-dictate", kind: .boolean, help: "a click on the menu bar icon starts and stops dictation"),
-                              .init(name: "hide-when-idle", kind: .boolean, help: "show the menu bar icon only while dictating"),
+                              .init(name: "microphone", help: "the microphone's name (or part of it) or UID, or system for the one macOS uses"),
                               .init(name: "voice-commands", kind: .boolean, help: "listen for the spoken phrases (keeps the microphone on)"),
                               .init(name: "voice-start", help: "the phrases that start a dictation, separated by commas"),
                               .init(name: "voice-stop", help: "the phrases that stop and paste, separated by commas"),
@@ -132,7 +132,7 @@ enum AgentCommands {
             }
             if let sounds = try args.bool("sounds") { settings.sounds = sounds }
             if let click = try args.bool("click-to-dictate") { settings.clickToDictate = click }
-            if let hide = try args.bool("hide-when-idle") { settings.hideWhenIdle = hide }
+            if let microphone = args.string("microphone") { settings.microphone = try Self.microphone(microphone, in: services.microphones) }
             if let voice = try args.bool("voice-commands") { settings.voiceCommands = voice }
             for command in VoiceCommand.allCases {
                 if let list = args.string("voice-\(command.rawValue)") { settings.voicePhrases[command] = VoicePhrases.parse(list) }
@@ -140,7 +140,7 @@ enum AgentCommands {
             if let problem = settings.voicePhrases.problem { throw AgentError.usage(problem) }
             services.dictation.settings = settings
             return ["model": settings.model, "language": settings.languageCode ?? "auto", "sounds": settings.sounds,
-                    "clickToDictate": settings.clickToDictate, "hideWhenIdle": settings.hideWhenIdle,
+                    "clickToDictate": settings.clickToDictate, "input": services.inputStatus,
                     "voiceCommands": settings.voiceCommands, "voicePhrases": Self.voicePhrases(settings.voicePhrases)]
         },
     ]
@@ -164,7 +164,39 @@ extension AgentCommands {
     }
 }
 
+extension AgentCommands {
+    /// "system" (or "") is the one macOS uses; otherwise a UID, an exact name, or the one name that contains it.
+    static func microphone(_ given: String, in microphones: Microphones) throws -> String {
+        let wanted = given.trimmingCharacters(in: .whitespaces)
+        if wanted.isEmpty || wanted.lowercased() == "system" { return "" }
+        microphones.refresh()
+        let all = microphones.all
+        if let found = all.first(where: { $0.uid == wanted || $0.name.caseInsensitiveCompare(wanted) == .orderedSame }) { return found.uid }
+        let matches = all.filter { $0.name.localizedCaseInsensitiveContains(wanted) }
+        if matches.count == 1 { return matches[0].uid }
+        let names = all.map { "\"\($0.name)\"" }.joined(separator: ", ")
+        throw AgentError.usage(matches.isEmpty ? "no microphone called \"\(wanted)\". Use system or one of: \(names)"
+                                               : "\"\(wanted)\" matches more than one microphone. Use one of: \(names)")
+    }
+}
+
 extension Services {
+    /// The microphone for `vtt status`: the choice, the one it opens now, and the ones there are.
+    var inputStatus: JSONObject {
+        let chosen = dictation.settings.microphone
+        var status: JSONObject = [
+            "chosen": chosen.isEmpty ? "system" : (microphones.name(chosen) ?? chosen),
+            "connected": chosen.isEmpty || microphones.name(chosen) != nil,
+            "devices": microphones.all.map { ["name": $0.name, "uid": $0.uid, "bluetooth": $0.isBluetooth] as JSONObject },
+        ]
+        if let using = microphones.using(chosen) {
+            status["using"] = using.name
+            // About 3 s to open, and the headset plays at call quality while it is open.
+            status["bluetooth"] = using.isBluetooth
+        }
+        return status
+    }
+
     /// Voice command mode for `vtt status`: on or off, whether it hears, and what it heard last.
     var voiceStatus: JSONObject {
         var status: JSONObject = [
@@ -195,7 +227,7 @@ extension Services {
             "language": dictation.settings.languageCode ?? "auto",
             "sounds": dictation.settings.sounds,
             "clickToDictate": dictation.settings.clickToDictate,
-            "hideWhenIdle": dictation.settings.hideWhenIdle,
+            "input": inputStatus,
             "microphone": permissions.microphone.rawValue,
             "accessibility": permissions.accessibility,
             "shortcut": hotkeys.combo.symbols,

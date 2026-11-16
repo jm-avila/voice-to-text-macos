@@ -195,7 +195,7 @@ final class Dictation {
         didSet {
             guard settings != oldValue else { return }
             store.save(settings)
-            onChange()   // the menu bar icon follows clickToDictate and hideWhenIdle
+            onChange()   // the menu bar icon follows clickToDictate
             onSettingsChange()
         }
     }
