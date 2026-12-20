@@ -18,6 +18,7 @@ final class SettingsWindow {
 
     func show() {
         services().dictation.reloadHistory()
+        services().microphones.refresh()
         let window = self.window ?? make()
         if !window.isVisible { window.center() }
         // A menu bar app is never active on its own; bring the window to the front.
@@ -32,7 +33,6 @@ final class SettingsWindow {
         let root = SettingsView(dictation: services.dictation, permissions: services.permissions,
                                 microphones: services.microphones, hotkeys: services.hotkeys, recorder: services.shortcutRecorder, login: services.loginItem,
                                 reloadModel: { services.loadModel() })
-            .noInitialFocus()
         let controller = NSHostingController(rootView: root)
         controller.sizingOptions = .preferredContentSize
         let window = NSWindow(contentViewController: controller)
@@ -84,22 +84,6 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            if !permissions.missing.isEmpty {
-                Section {
-                    ForEach(permissions.missing) { need in
-                        LabeledContent {
-                            Button(permissions.fixTitle(need)) { permissions.fix(need) }
-                                .buttonStyle(.borderedProminent)
-                        } label: {
-                            Label(need.title, systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.primary, .orange)
-                            Text(need.why)
-                        }
-                    }
-                } header: {
-                    Text("Needed before you dictate")
-                }
-            }
             Section("Dictation") {
                 LabeledContent("Shortcut") {
                     HStack(spacing: Space.sm) {
@@ -122,15 +106,8 @@ struct SettingsView: View {
                         .foregroundStyle(.orange)
                 }
                 if hotkeys.isTaken {
-                    LabeledContent {
-                        Button("Try Again") { hotkeys.retry() }
-                    } label: {
-                        Label(hotkeys.combo == .standard
-                              ? "Another app uses \(hotkeys.combo.symbols), maybe the Hammerspoon version. Turn it off there."
-                              : "Another app uses \(hotkeys.combo.symbols). Turn it off there, or change the shortcut.",
-                              systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                    }
+                    Label("Another app uses \(hotkeys.combo.symbols). Turn it off there, or change the shortcut.",
+                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
                 Picker("Model", selection: $dictation.settings.model) {
                     ForEach(DictationSettings.models, id: \.self) { Text(DictationSettings.modelName($0)).tag($0) }
@@ -162,12 +139,18 @@ struct SettingsView: View {
                     case (.noModel, _): Status(ok: false, text: "Not downloaded")
                     }
                 }
-                // Missing ones are at the top, with their button.
-                if permissions.microphone == .granted {
-                    LabeledContent("Microphone") { Status(ok: true, text: "Allowed") }
-                }
-                if permissions.accessibility {
-                    LabeledContent("Accessibility") { Status(ok: true, text: "Allowed") }
+                ForEach(Permissions.Need.allCases) { need in
+                    let missing = permissions.missing.contains(need)
+                    LabeledContent {
+                        if missing {
+                            Button(permissions.fixTitle(need)) { permissions.fix(need) }.buttonStyle(.borderedProminent)
+                        } else {
+                            Status(ok: true, text: "Allowed")
+                        }
+                    } label: {
+                        Text(need.title)
+                        if missing { Text(need.why) }
+                    }
                 }
             } header: {
                 Text("Access")

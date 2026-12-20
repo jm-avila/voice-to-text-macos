@@ -1,6 +1,11 @@
 # Stories
 
-Checks: [unit] `tools/test.sh .`, [self] `tools/selftest.sh`, [e2e] `tools/e2e.sh`, [snap] `tools/snap.sh`, [voice] `tools/voice-e2e.sh`, [manual] by hand.
+Checks: [unit] `tools/test.sh .`, [self] `tools/selftest.sh`, [snap] `tools/snap.sh`, [manual] by hand.
+
+**Removed 2026-12-20** (local models only, half the code): OpenAI models and the key (S-001, S-006, S-007), the MCP
+server and `vtt toggle` (S-008), local Whisper (S-010) and its streaming (S-014), click to dictate, file drop, the
+drawn level bars and the menu's Recent list (S-012), languages other than detect, English, and Spanish (S-015), and
+voice commands (S-020). The `tools/e2e.sh` and `tools/voice-e2e.sh` checks went with them.
 
 ### S-001 Dictate into any app
 As the user, I press ⌃., speak, press ⌃. again, and the text is pasted at my cursor.

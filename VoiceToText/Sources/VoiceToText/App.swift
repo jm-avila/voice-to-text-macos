@@ -53,6 +53,8 @@ final class Services {
             settingsWindow.show()
             return true
         }
+        // The selected model's download state, before the first poll (the fakes never poll).
+        permissions.refresh()
     }
 
     /// The real microphone, Parakeet, and the clipboard.
@@ -85,7 +87,6 @@ final class Services {
 
     func start() {
         loadModel()
-        microphones.follow()
         dictation.onSettingsChange = { [unowned self] in
             microphoneChoice.uid = dictation.settings.microphone
             loadModel()

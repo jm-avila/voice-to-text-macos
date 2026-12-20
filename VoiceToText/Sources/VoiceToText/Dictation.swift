@@ -10,27 +10,13 @@ enum DictationState: Equatable {
     case recording(since: Date)
     case transcribing
 
-    var name: String {
-        switch self {
-        case .idle: "idle"
-        case .starting: "starting"
-        case .recording: "recording"
-        case .transcribing: "transcribing"
-        }
-    }
+    /// idle, starting, recording, transcribing.
+    var name: String { String(String(describing: self).prefix { $0 != "(" }) }
 }
 
 /// What can be done right now. Every entry point checks it, and `vtt status` lists it.
 enum DictationAction: String, CaseIterable {
     case start, stop, cancel, retry
-}
-
-/// What Retry sends again after a failure.
-enum Retryable: Equatable {
-    /// The last recording, kept in the store.
-    case recording
-    /// A file dropped on the menu bar icon.
-    case file(URL)
 }
 
 /// The result the HUD shows for a moment after a dictation.
@@ -40,16 +26,8 @@ enum Notice: Equatable {
 
     var duration: Duration { if case .error = self { .seconds(4) } else { .seconds(1.2) } }
 
-    /// For `vtt status`.
-    var name: String {
-        switch self {
-        case .pasted: "pasted"
-        case .copied: "copied"
-        case .nothingHeard: "nothingHeard"
-        case .canceled: "canceled"
-        case .error: "failed"
-        }
-    }
+    /// For `vtt status`: pasted, copied, nothingHeard, canceled, failed.
+    var name: String { if case .error = self { "failed" } else { String(describing: self) } }
 }
 
 nonisolated enum DictationError: LocalizedError {
@@ -62,7 +40,7 @@ nonisolated enum DictationError: LocalizedError {
         switch self {
         case .busy(let state): state == "recording" ? "already recording" : "busy: \(state)"
         case .notRecording: "not recording"
-        case .nothingToRetry: "there is no failed recording or file to retry"
+        case .nothingToRetry: "there is no failed recording to retry"
         case .canceled: "canceled"
         }
     }
@@ -136,12 +114,8 @@ private final class Mic {
 
 /// One transcription. A cancel leaves it running and throws its text away.
 private final class Job {
-    /// What Retry sends again if it fails or is canceled.
-    let source: Retryable
     /// The recorder finishing the file at key-up. A cancel makes the next start (and Retry) wait for it.
     var stopping: Task<TimeInterval, Never>?
-
-    init(_ source: Retryable) { self.source = source }
 }
 
 /// Where a dictation is. Each case holds what only it has, so a cancel left over
@@ -171,8 +145,8 @@ final class Dictation {
     private(set) var lastError: String?
     /// Every saved transcript, oldest first.
     private(set) var history: [HistoryEntry]
-    /// The last try failed (or was canceled while transcribing), and what Retry sends again.
-    private(set) var retryable: Retryable?
+    /// The last try failed (or was canceled while transcribing): Retry sends the kept recording again.
+    private(set) var canRetry = false
     /// How many tries failed so far. The menu bar dot shows until the menu opens after one.
     private(set) var failures = 0
     /// Key-up to text of the last dictation: how fast it felt.
@@ -229,8 +203,6 @@ final class Dictation {
         if case .priming = phase { "priming" } else { state.name }
     }
 
-    var canRetry: Bool { retryable != nil }
-
     var elapsed: TimeInterval {
         if case .recording(_, let since) = phase { Date.now.timeIntervalSince(since) } else { 0 }
     }
@@ -239,7 +211,7 @@ final class Dictation {
     func allows(_ action: DictationAction) -> Bool {
         switch (phase, action) {
         case (.idle, .start), (.priming, .start): true
-        case (.idle, .retry), (.priming, .retry): retryable != nil
+        case (.idle, .retry), (.priming, .retry): canRetry
         case (.recording, .stop): true
         case (.starting, .cancel), (.recording, .cancel), (.transcribing, .cancel): true
         default: false
@@ -264,7 +236,7 @@ final class Dictation {
     /// another shortcut (⌥⌘I), `dropEarly` throws the audio away.
     func openEarly() {
         // Opening the mic deletes the kept recording, which a failed one needs for Retry.
-        guard case .idle = phase, retryable != .recording, ready() else { return }
+        guard case .idle = phase, !canRetry, ready() else { return }
         let mic = openMic()
         phase = .priming(mic)
         // Held and never let go, or the release was missed: never leave the mic open unseen.
@@ -300,7 +272,7 @@ final class Dictation {
             if adoptingEarly { early = mic } else { dropEarly() }
         }
         // Starting replaces the kept recording, so it cannot be retried any more.
-        retryable = nil
+        canRetry = false
         let mic = early ?? openMic()
         update(.starting(mic, cancelRequested: false))
         do {
@@ -350,7 +322,7 @@ final class Dictation {
         if settings.sounds { sounds.play(.stop) }
         let keyUp = ContinuousClock.now
         lastInMemory = false
-        let job = Job(.recording)
+        let job = Job()
         update(.transcribing(job))
         // After the recorder stopped: every sample is in the buffer and the file is finished.
         let stopping = Task { [recorder] in await recorder.stop() }
@@ -368,21 +340,16 @@ final class Dictation {
         return try await transcribeRecording(job, paste: paste, samples: whole, since: keyUp)
     }
 
-    /// Sends the last failed recording or dropped file again.
+    /// Sends the last failed recording again.
     func retry(paste: Bool) async throws -> String {
         guard case .idle = state else { throw DictationError.busy(state.name) }
-        guard let retryable else { throw DictationError.nothingToRetry }
-        switch retryable {
-        case .file(let file):
-            return try await transcribeDropped(file)
-        case .recording:
-            dropEarly()
-            // A cancel during key-up: the file may still be finishing.
-            await canceling?.value
-            let job = Job(.recording)
-            update(.transcribing(job))
-            return try await transcribeRecording(job, paste: paste, since: .now)
-        }
+        guard canRetry else { throw DictationError.nothingToRetry }
+        dropEarly()
+        // A cancel during key-up: the file may still be finishing.
+        await canceling?.value
+        let job = Job()
+        update(.transcribing(job))
+        return try await transcribeRecording(job, paste: paste, since: .now)
     }
 
     /// Throws the recording away. While the mic is still opening, it stops
@@ -402,7 +369,7 @@ final class Dictation {
         case .transcribing(let job):
             // Canceled during key-up: the recorder is still closing the file. A start or Retry waits for it.
             if let stopping = job.stopping { canceling = Task { _ = await stopping.value } }
-            retryable = job.source
+            canRetry = true
             update(.idle, notice: .canceled)
             return true
         case .idle, .priming:
@@ -415,46 +382,10 @@ final class Dictation {
         try await transcriber.transcribe(file, model: settings.model, language: settings.languageCode)
     }
 
-    /// A file dropped on the menu bar icon: transcribed, saved to history, and copied.
-    func transcribeDropped(_ file: URL) async throws -> String {
-        guard case .idle = state else { throw DictationError.busy(state.name) }
-        // ⌥⌘ held while a file is dropped: that mic was not for this.
-        dropEarly()
-        let job = Job(.file(file))
-        update(.transcribing(job))
-        let text: String
-        do {
-            text = try await transcriber.transcribe(file, model: settings.model, language: settings.languageCode)
-        } catch {
-            guard isCurrent(job) else { throw DictationError.canceled }
-            retryable = .file(file)
-            fail(error)
-            throw error
-        }
-        guard isCurrent(job) else { throw DictationError.canceled }
-        if retryable == .file(file) { retryable = nil }
-        lastError = nil
-        guard !text.isEmpty else {
-            update(.idle, notice: .nothingHeard)
-            return ""
-        }
-        save(text)
-        paster.copy(text)
-        update(.idle, notice: .copied)
-        return text
-    }
-
     /// Reads history.md again: the bash tool or a person may have changed it.
     /// The menu, Settings, and `vtt history list` call it before they show it.
     func reloadHistory() {
         history = store.loadHistory()
-    }
-
-    /// Puts an older transcript back on the clipboard (the menu's Recent items).
-    /// While dictating it only copies: the pill keeps showing the dictation.
-    func copy(_ text: String) {
-        paster.copy(text)
-        if state == .idle { show(.copied) }
     }
 
     /// The job is still the one being transcribed: no cancel came since.
@@ -480,14 +411,14 @@ final class Dictation {
             }
         } catch {
             guard isCurrent(job) else { throw DictationError.canceled }
-            retryable = FileManager.default.fileExists(atPath: store.recordingURL.path) ? .recording : nil
+            canRetry = FileManager.default.fileExists(atPath: store.recordingURL.path)
             fail(error)
             throw error
         }
         guard isCurrent(job) else { throw DictationError.canceled }
         lastLatency = start.duration(to: .now)
         lastInMemory = inMemory
-        retryable = nil
+        canRetry = false
         lastError = nil
         guard !text.isEmpty else {
             update(.idle, notice: .nothingHeard)

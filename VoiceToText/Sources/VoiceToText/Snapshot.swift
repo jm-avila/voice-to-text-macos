@@ -6,7 +6,7 @@ import VoiceToTextKit
 ///   APP_STORE=/tmp/VoiceToText-test.store APP_SEED=1 APP_SNAPSHOT=/tmp/VoiceToText-shots ~/Applications/VoiceToText.app/Contents/MacOS/VoiceToText
 /// drives a real dictation with the fake mic and transcriber and writes
 /// hud-<state>-light.png and -dark.png for every HUD state, then
-/// settings-light.png and -dark.png (and settings-mic-bluetooth-, settings-failed-, settings-custom-, settings-recording-),
+/// settings-light.png and -dark.png (and settings-failed-, settings-custom-, settings-recording-),
 /// then quits.
 /// APP_SNAPSHOT_PAGES=hud,settings limits the groups.
 enum Snapshot {
@@ -109,13 +109,6 @@ enum Snapshot {
                     services.settingsWindow.show()
                     await pause(1)
                     capture(to: "\(dir)/settings-\(mode).png", window: services.settingsWindow.nsWindow)
-                    // S-021: AirPods as the system's mic: the note says they are slow and lower the sound.
-                    let airPods = Microphone(uid: "airpods-snapshot", name: "AirPods Pro", isBluetooth: true)
-                    services.microphones.stand(in: [airPods] + services.microphones.all, systemDefault: airPods)
-                    await pause(0.5)
-                    capture(to: "\(dir)/settings-mic-bluetooth-\(mode).png", window: services.settingsWindow.nsWindow)
-                    services.microphones.refresh()
-                    await pause(0.3)
                     // A model that did not load: why, and Try Again.
                     services.permissions.residency = .failed("Parakeet Ultra: The Internet connection appears to be offline.")
                     await pause(0.5)

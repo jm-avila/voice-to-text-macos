@@ -12,10 +12,10 @@ The Hammerspoon + bash + ffmpeg version one folder up (`../SPEC.md`). Same short
 
 ## Data
 - `history.md`: `## yyyy-MM-dd HH:mm:ss`, a blank line, the text. Shared with the bash tool.
-- `settings.json`: model, language ("" detects it), sounds.
+- `settings.json`: model, language ("" detects it, `en`, or `es`), sounds, shortcut, microphone.
 - `last-recording.m4a`: the last recording, kept for a retry. AAC, mono, 16 kHz, 48 kbps.
-- Folder: `~/Library/Application Support/voice-to-text/`. The OpenAI key stays in Keychain.
+- Folder: `~/Library/Application Support/voice-to-text/`.
 
 ## Shape
 Menu bar only (LSUIElement): a status icon with a menu, a glass HUD at the bottom of the screen while dictating, and one Settings window.
-macOS 26 or later. OpenAI `/audio/transcriptions` (`gpt-4o-transcribe` by default). A `vtt` CLI and MCP server for agents.
+macOS 26 or later. Local models only: Parakeet Ultra (default) or Parakeet Unified English, on the Neural Engine. A `vtt` CLI for agents.

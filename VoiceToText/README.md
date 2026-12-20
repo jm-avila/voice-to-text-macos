@@ -8,25 +8,23 @@ and troubleshooting. This page covers how it is built and checked.
 ```sh
 ./build.sh            # release build, installs ~/Applications/VoiceToText.app, links ~/.local/bin/vtt
 ./build.sh --open     # same, then restarts the app
-tools/get-model.sh    # local model: whisper.cpp + ggml-large-v3-turbo.bin + ggml-silero-v5.1.2.bin
 ```
 
 A Swift package (swift-tools 6.2, macOS 26+) built with the Command Line Tools only. Ad hoc signing means every
-rebuild resets the Microphone and Accessibility grants.
+rebuild resets the Microphone and Accessibility grants. The models download on first pick (FluidAudio, Hugging Face).
 
 ## Architecture
 
 | Part | File | Role |
 |---|---|---|
-| State machine | `Sources/VoiceToText/Dictation.swift` | idle → (priming) → starting → recording → transcribing. One private `Phase` enum holds each state's data (the mic, its stream or buffer, the transcription job); `allows(_:)` is the one table of what each state permits, and `vtt status` lists it as `actions`. Hotkey, menu and CLI all go through it. |
-| Model residency | `Sources/VoiceToTextKit/ModelResidency.swift` | off / loading / ready / failed(reason), shared by `WhisperServer` and `ParakeetTranscriber`. Settings, the pill, and `vtt status` (`models`) show it. |
-| Microphone | `Recorder.swift` | `AVAudioRecorder` behind `AudioRecording`. "Live" once `currentTime > 0`. |
-| Transcription | `Sources/VoiceToTextKit/Transcription.swift`, `LocalWhisper.swift` | `Transcribing` protocol. `RoutingTranscriber` picks `OpenAITranscriber` or `LocalWhisperTranscriber` by model id. |
-| Local model | `LocalWhisper.swift` | `afconvert` → 16 kHz WAV, then `whisper-cli --vad`. Drops segments that are only a noise tag; treats `error:` on stderr as a failure (whisper-cli exits 0 on some errors). |
-| Voice commands | `VoiceControl.swift`, `Sources/VoiceToTextKit/VoiceCommands.swift`, `VoiceActivity.swift`, `PhraseRecognizer.swift` | Optional, off by default. `UtteranceDetector` (level only) finds something said and then a pause; that clip goes to Apple's on-device speech (`SpeechAnalyzer` + `SpeechTranscriber`, a new analyzer per clip, no permission of its own); `VoiceMatcher` finds the phrase and `Dictation.hear` acts through `allows(_:)`. Idle, the listener owns a second `MicRecorder` with no file; `ListeningRecorder` wraps the dictation's recorder so the listener closes its mic first and hears the recorder's audio for the stop phrase. `VoiceMatcher.trim` takes the stop phrase out of the text. |
+| State machine | `Sources/VoiceToText/Dictation.swift` | idle → (priming) → starting → recording → transcribing. One private `Phase` enum holds each state's data (the mic and its sample buffer, the transcription job); `allows(_:)` is the one table of what each state permits, and `vtt status` lists it as `actions`. Hotkey, menu and CLI all go through it. |
+| Models | `Sources/VoiceToTextKit/Parakeet.swift` | `ParakeetTranscriber` holds one model at a time: Parakeet Ultra (`AsrManager`, TDT, 25 languages) or Parakeet Unified English (`UnifiedAsrManager`, English only). Samples go from memory at key-up; the m4a is the fallback and what Retry sends. |
+| Model residency | `Sources/VoiceToTextKit/ModelResidency.swift` | off / loading / ready / failed(reason). Settings, the pill, and `vtt status` (`models`) show it. |
+| Microphone | `Recorder.swift`, `Microphones.swift` | `AVAudioEngine` → 16 kHz mono, to an AAC file and the sample buffer. The chosen input device, or the system's. |
 | Paste | `Dictation.swift` (`Paster`), `SystemHooks.swift` | Pasteboard, then a synthetic ⌘V when Accessibility is granted. |
+| Shortcut | `SystemHooks.swift`, `Sources/VoiceToTextKit/Shortcut.swift` | Carbon hotkey, or modifiers alone (⌥⌘) through event monitors; the mic opens on the press. |
 | UI | `StatusItem.swift`, `HUD.swift`, `SettingsView.swift` | Menu bar item, glass pill, Settings window. Colors in `UI/Theme.swift`, spacing in `UI/Grid.swift`. |
-| Agent | `Agent/` | `vtt` CLI over a Unix socket, and an MCP server. |
+| Agent | `Agent/` | `vtt` CLI over a Unix socket. |
 | Wiring | `App.swift` | `Services.live()` or `Services.testing()` with the fakes in `Fakes.swift`. |
 
 Logic without AppKit lives in `VoiceToTextKit` and is unit tested. Each boundary (recorder, transcriber, pasteboard)
@@ -35,58 +33,26 @@ is a protocol, so the self-test runs with fakes.
 ## For agents: `vtt`
 
 ```sh
-vtt status --json                         # state, phase, actions (what works now), models, retry, settings, key/mic/Accessibility
-vtt retry --json                          # the last failed or canceled recording (or dropped file) again
-vtt transcribe ~/Desktop/memo.m4a --json  # any audio file, not saved to history
-vtt start && sleep 5 && vtt stop --json   # record from the mic, print the text, save to history
-vtt history list --limit 3 --json
-vtt settings update --language es --json
-vtt settings update --voice-commands true --voice-start "start dictation, empezar dictado" --json
-vtt voice say "stop dictation" --json     # a recognized phrase, as if heard (voice commands on)
-vtt voice hear /tmp/start.aiff --json     # test copies with APP_FAKE_MIC: play a file into the listener
-vtt mcp                                   # the same commands as an MCP server on stdin/stdout
+vtt status                                # state, phase, actions (what works now), models, settings, mic/Accessibility
+vtt transcribe ~/Desktop/memo.m4a         # any audio file, not saved to history
+vtt start && sleep 5 && vtt stop          # record from the mic, print the text, save to history
+vtt retry                                 # the last failed or canceled recording again
+vtt history list --limit 3
+vtt settings update --model parakeet-unified-en-local --language en
 ```
 
-Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 app not running. The skill for agents is
+Replies are JSON. Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 app not running. The skill for agents is
 `.claude/skills/vtt/SKILL.md`.
 
 ## Checks
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Unit tests | `tools/test.sh .` | 24 tests (transcript cleanup, history format, request, settings, local model) pass |
-| Self-test | `tools/selftest.sh` | 51 checks pass, with a fake mic and transcriber |
-| End to end | `tools/e2e.sh` | 20 checks pass against the real API and the local model: `say` clips in English and Spanish, silence, CLI, MCP, restart |
-| Voice commands | `tools/voice-e2e.sh` | 20 checks pass with no microphone: `say` clips in English and Spanish through the real listener (Apple's on-device speech) and Parakeet. `--mic` plays them through the speakers into the real microphone (not run yet) |
-| Agent CLI | BAMA's `check-agent-cli.sh` | PASS |
-| Snapshots | `tools/snap.sh` | 6 HUD states and Settings, light and dark, judged by eye |
-| Grid | `tools/grid-lint.sh`, `tools/check-layout.swift` | PASS |
+| Unit tests | `tools/test.sh .` | 31 tests (transcript cleanup, history format, settings, shortcut, Parakeet) pass; the two real-model tests run when the models are downloaded |
+| Self-test | `tools/selftest.sh` | 117 checks pass, with a fake mic and transcriber |
+| Snapshots | `tools/snap.sh` | HUD states and Settings, light and dark, judged by eye |
+| Grid | `tools/grid-lint.sh` | PASS |
 
-Not covered by an automated check: the real microphone (`tools/e2e.sh --mic` records 3 s; `tools/voice-e2e.sh --mic`
-for voice commands) and the real ⌃. press.
-
-## Review
-
-Two rounds of independent review found 18 issues. All were fixed except one:
-
-| Fixed | Check |
-| --- | --- |
-| A CLI client that hung up killed the app (SIGPIPE) | e2e |
-| A second copy took over the socket; `vtt` alone ran the app in the terminal | e2e |
-| A failed history append could replace history.md | self-test |
-| History was read only at launch | self-test |
-| Retry offered a recording a new start had deleted | self-test |
-| A press shorter than 0.3 s was sent to the API | self-test |
-| A mic that dropped mid-dictation lost the recording (clock reads 0) | read only |
-| Two copies starting at once; start racing a pending cancel; cancel ordering | read only |
-| `vtt status` ran `security` on the main thread; 3-letter languages; timeouts; accept() spin; error text | read only |
-
-The local model (PR #5) had two more rounds and 6 findings, all fixed:
-- An e2e check that passed on error.
-- A regex that deleted spoken parentheses.
-- A stale Settings status.
-- Unknown languages failing silently.
-- A pipe deadlock risk.
-- `-nt` merging segments.
+Not covered by an automated check: the real microphone and the real shortcut press.
 
 Not fixed: ⌘V is sent as the V key position, so on Dvorak it sends another key. Fine for QWERTY and Spanish layouts.

@@ -46,6 +46,8 @@ enum SelfTest {
         func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
         func historyFile() -> String { (try? String(contentsOf: store.historyURL, encoding: .utf8)) ?? "" }
         paster.canPaste = { true }
+        // Before any poll: Settings shows the selected model's real download state.
+        check("the model's download state is read at launch", services.permissions.model == Parakeet.Variant.ultra.status)
         // The test copy's own grants don't matter: S-013 turns them off on purpose.
         let permissions = services.permissions
         permissions.accessibility = true
@@ -64,8 +66,8 @@ enum SelfTest {
         await starting.value
         check("S-002 once the mic is live, it records", dictation.state.name == "recording")
         check("S-002 Tink plays when the mic is live", dictation.sounds.lastCue == .start)
-        check("S-012 the menu bar shows the level and the time, not a mic",
-              services.statusItem.symbolName == "level" && services.statusItem.title.hasPrefix("0:0"))
+        check("S-012 the menu bar shows the record symbol and the time",
+              services.statusItem.symbolName == "record.circle" && services.statusItem.title.hasPrefix("0:0"))
         let hud = services.hud.window
         check("the HUD never takes focus or clicks", hud?.canBecomeKey == false && hud?.canBecomeMain == false
                 && hud?.styleMask.contains(.nonactivatingPanel) == true && hud?.ignoresMouseEvents == true)
@@ -75,7 +77,7 @@ enum SelfTest {
         await wait(0.1)
         check("S-002 the second press transcribes", dictation.state == .transcribing)
         check("S-002 Pop plays on the second press", dictation.sounds.lastCue == .stop)
-        check("S-012 the menu bar shows dots while transcribing", services.statusItem.symbolName == "dots"
+        check("S-012 the menu bar shows an ellipsis while transcribing", services.statusItem.symbolName == "ellipsis"
                 && services.statusItem.title.isEmpty)
         await dictation.toggle()
         check("S-003 a press while transcribing is ignored", dictation.state == .transcribing)
@@ -90,7 +92,7 @@ enum SelfTest {
                 && transcriber.calls.last?.language == nil)
         await wait(1.5)
         check("the HUD hides after the notice", !services.hud.isVisible)
-        check("S-012 then the waveform, with no failure dot", services.statusItem.symbolName == "waveform" && !services.statusItem.hasFailureDot)
+        check("S-012 then the waveform, with no failure badge", services.statusItem.symbolName == "waveform" && !services.statusItem.hasFailureBadge)
 
         // S-005 History, in the bash tool's format.
         let entries = HistoryLog.parse(historyFile())
@@ -263,8 +265,7 @@ enum SelfTest {
               Shortcut.name(keyCode: kVK_ANSI_Minus, plain: "ß") == "ß" && Shortcut.name(keyCode: kVK_ANSI_D, plain: "d") == "D")
         check("S-011 a private-use glyph (Help, keypad Clear) is no name",
               Shortcut.name(keyCode: kVK_Help, plain: "\u{F746}").isEmpty && Shortcut.name(keyCode: kVK_F13, plain: "\u{F710}") == "F13")
-        check("S-011 Space has a name and no menu key",
-              Shortcut(event: press(kVK_Space, .control, " ")).symbols == "⌃Space" && Shortcut(event: press(kVK_Space, .control, " ")).menuKey == "")
+        check("S-011 Space has a name", Shortcut(event: press(kVK_Space, .control, " ")).symbols == "⌃Space")
         check("S-011 a press is ignored until Change is clicked", !shortcuts.handle(press(kVK_ANSI_D, [.option, .command], "d")))
         shortcuts.start()
         check("S-011 Change starts recording", shortcuts.isRecording)
@@ -315,14 +316,14 @@ enum SelfTest {
         transcriber.reply = .failure(TranscriptionError.local("Server down"))
         try? await dictation.start()
         _ = try? await dictation.stop(paste: true)
-        check("S-012 a failure flashes ✕, then leaves a dot", icon.symbolName == "xmark" && icon.hasFailureDot)
+        check("S-012 a failure flashes ✕, then leaves a badge", icon.symbolName == "xmark" && icon.hasFailureBadge)
         icon.menuWillOpen(NSMenu())
         icon.menuDidClose(NSMenu())
-        check("S-012 opening the menu clears the dot", !icon.hasFailureDot)
+        check("S-012 opening the menu clears the badge", !icon.hasFailureBadge)
         transcriber.reply = .success("Back.")
         try? await dictation.start()
         _ = try? await dictation.stop(paste: true)
-        check("S-012 a good try after a failure has no dot", !icon.hasFailureDot && dictation.lastError == nil)
+        check("S-012 a good try after a failure has no badge", !icon.hasFailureBadge && dictation.lastError == nil)
         await wait(1.5)
         try? await dictation.start()
         check("S-012 the icon shows while recording", icon.isShown)
@@ -333,10 +334,10 @@ enum SelfTest {
         try? await dictation.start()
         _ = try? await dictation.stop(paste: true)
         await wait(4.5)
-        check("S-012 a failure shows its dot", icon.isShown && icon.hasFailureDot)
+        check("S-012 a failure shows its badge", icon.isShown && icon.hasFailureBadge)
         icon.menuWillOpen(NSMenu())
         icon.menuDidClose(NSMenu())
-        check("S-012 opening the menu clears the dot and keeps the icon", icon.isShown && !icon.hasFailureDot)
+        check("S-012 opening the menu clears the badge and keeps the icon", icon.isShown && !icon.hasFailureBadge)
 
         // S-021 Pick the microphone.
         check("S-021 the microphone is the system's by default", dictation.settings.microphone.isEmpty
@@ -357,23 +358,6 @@ enum SelfTest {
                 && (services.inputStatus["using"] as? String) == services.microphones.systemDefault?.name)
         _ = await agent("settings update", ["microphone": "system"])
         check("S-021 system goes back to the one macOS uses", dictation.settings.microphone.isEmpty && services.microphoneChoice.uid.isEmpty)
-        // A file dropped on the icon.
-        check("S-012 a drop takes audio, MP4 and QuickTime files only",
-              StatusItem.audioFile(URL(fileURLWithPath: "/tmp/a.m4a")) && StatusItem.audioFile(URL(fileURLWithPath: "/tmp/a.mp3"))
-                && StatusItem.audioFile(URL(fileURLWithPath: "/tmp/a.mov")) && StatusItem.audioFile(URL(fileURLWithPath: "/tmp/a.mp4"))
-                && !StatusItem.audioFile(URL(fileURLWithPath: "/tmp/a.mkv")) && !StatusItem.audioFile(URL(fileURLWithPath: "/tmp/a.txt"))
-                && !StatusItem.audioFile(URL(string: "https://example.com/a.m4a")!))
-        transcriber.reply = .success("From a dropped file.")
-        let droppedFile = store.directory.appending(path: "dropped.m4a")
-        try? Data("memo".utf8).write(to: droppedFile)
-        paster.pasteboard.clearContents()
-        let dropped = try? await dictation.transcribeDropped(droppedFile)
-        check("S-012 a dropped file is transcribed, saved, and copied, not pasted",
-              dropped == "From a dropped file." && transcriber.calls.last?.file == droppedFile
-                && dictation.history.last?.text == "From a dropped file." && dictation.notice == .copied
-                && paster.pasteboard.string(forType: .string) == "From a dropped file.")
-        await wait(1.5)
-
         // S-013 Missing access is asked for up front and shown, never found out after talking.
         permissions.accessibility = false
         let menu = NSMenu()
@@ -381,7 +365,7 @@ enum SelfTest {
         let fixItem = menu.items.first { $0.title == Permissions.Need.accessibility.menuTitle }
         check("S-013 the menu offers to allow Accessibility, first", fixItem != nil && menu.items.firstIndex { $0 === fixItem } ?? 99 < 3)
         icon.refresh()
-        check("S-013 the icon keeps a dot and says what is missing", icon.needsAccess && icon.isShown)
+        check("S-013 the icon keeps a badge and says what is missing", icon.needsAccess && icon.isShown)
         services.settingsWindow.close()
         let blockedFrom = transcriber.calls.count
         await dictation.toggle()
@@ -484,24 +468,6 @@ enum SelfTest {
         await wait(Double(Dictation.earlyLimit.components.seconds))
         check("S-018 held and never let go, the mic closes after the limit, and the tap is spoiled",
               !recorder.isRecording && recorder.starts == opensBeforeLimit + 1 && expired && dictation.phaseName == "idle")
-        // A file dropped during the hold: that mic was not for it, so it closes at once.
-        expired = false
-        transcriber.delay = .seconds(1)
-        dictation.openEarly()
-        await wait(0.3)
-        let droppedDuringHold = Task { try? await dictation.transcribeDropped(droppedFile) }
-        await wait(0.1)
-        check("S-018 a file dropped during the hold closes the early mic at once",
-              !recorder.isRecording && !expired && dictation.state == .transcribing)
-        _ = await droppedDuringHold.value
-        transcriber.delay = .seconds(1)
-        dictation.openEarly()
-        let droppedThenReleased = Task { try? await dictation.transcribeDropped(droppedFile) }
-        await wait(0.3)
-        await dictation.toggle()
-        await wait(0.1)
-        check("S-018 let go while a file transcribes: nothing starts and the mic closes", !recorder.isRecording)
-        _ = await droppedThenReleased.value
         transcriber.delay = delayBefore
         dictation.onEarlyExpired = {}
         dictation.ready = { false }
@@ -517,15 +483,12 @@ enum SelfTest {
         transcriber.delay = .milliseconds(50)
         await wait(1.5)
         let idleStatus = result(await agent("status"))
-        check("status lists what works now: idle", idleStatus?["actions"] as? [String] == ["start", "toggle"]
+        check("status lists what works now: idle", idleStatus?["actions"] as? [String] == ["start"]
                 && idleStatus?["phase"] as? String == "idle", "\(idleStatus?["actions"] ?? "")")
         try? await dictation.start()
         let recordingStatus = result(await agent("status"))
-        check("status lists what works now: recording", recordingStatus?["actions"] as? [String] == ["stop", "toggle", "cancel"]
+        check("status lists what works now: recording", recordingStatus?["actions"] as? [String] == ["stop", "cancel"]
                 && recordingStatus?["phase"] as? String == "recording")
-        dictation.copy("An older one.")
-        check("copying a Recent item while recording keeps the recording on the pill", dictation.notice == nil
-                && dictation.state.name == "recording" && paster.pasteboard.string(forType: .string) == "An older one.")
         await dictation.cancel()
         await wait(1.5)
         // Cancel while transcribing: it stops waiting, and Retry sends it again.
@@ -537,26 +500,13 @@ enum SelfTest {
         check("status lists what works now: transcribing", result(await agent("status"))?["actions"] as? [String] == ["cancel"])
         let canceledWait = result(await agent("cancel"))
         check("cancel while transcribing stops waiting at once, with Retry offered", canceledWait?["canceled"] as? Bool == true
-                && dictation.state == .idle && dictation.notice == .canceled && dictation.retryable == .recording)
+                && dictation.state == .idle && dictation.notice == .canceled && dictation.canRetry)
         let late = await waiting.value
         check("the canceled text is thrown away, not saved", late == nil && !dictation.history.contains { $0.text == "Too late." })
         transcriber.delay = .milliseconds(50)
         transcriber.reply = .success("Sent again.")
         let retriedByAgent = result(await agent("retry"))
-        check("vtt retry sends it again", retriedByAgent?["text"] as? String == "Sent again." && dictation.retryable == nil)
-        // A dropped file that failed: Retry sends that file, not the last recording.
-        transcriber.reply = .failure(TranscriptionError.local("offline"))
-        _ = try? await dictation.transcribeDropped(droppedFile)
-        let afterDrop = NSMenu()
-        icon.menuNeedsUpdate(afterDrop)
-        let retryShown = result(await agent("status"))?["retry"] as? String
-        check("a dropped file that failed is what Retry offers", dictation.retryable == .file(droppedFile)
-                && afterDrop.items.contains { $0.title == "Retry dropped.m4a" } && retryShown == droppedFile.path)
-        transcriber.reply = .success("The file again.")
-        let fileAgain = try? await dictation.retry(paste: true)
-        check("Retry sends the dropped file again and copies it", fileAgain == "The file again."
-                && transcriber.calls.last?.file == droppedFile && dictation.retryable == nil && dictation.notice == .copied)
-        await wait(1.5)
+        check("vtt retry sends it again", retriedByAgent?["text"] as? String == "Sent again." && !dictation.canRetry)
         // Waiting for Parakeet's download: the menu and status say so, and the menu can cancel.
         let settingsBeforeWait = dictation.settings
         dictation.settings.model = Parakeet.model
@@ -605,7 +555,7 @@ enum SelfTest {
         dictation.settings = DictationSettings()
 
         // Every SF Symbol the app uses exists.
-        let symbols = ["waveform", "mic", "mic.fill", "checkmark", "xmark", "checkmark.circle.fill", "doc.on.clipboard", "ear",
+        let symbols = ["waveform", "waveform.badge.exclamationmark", "record.circle", "ellipsis", "mic", "mic.fill", "checkmark", "xmark", "checkmark.circle.fill", "doc.on.clipboard", "ear",
                        "xmark.circle", "xmark.circle.fill", "exclamationmark.triangle.fill"]
         let missingSymbols = symbols.filter { NSImage(systemSymbolName: $0, accessibilityDescription: nil) == nil }
         check("every SF Symbol exists", missingSymbols.isEmpty, missingSymbols.joined(separator: ", "))

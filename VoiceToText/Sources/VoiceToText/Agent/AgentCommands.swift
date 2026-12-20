@@ -26,22 +26,11 @@ enum AgentCommands {
             }
             return reply
         },
-        AgentCommand(name: "toggle", summary: "Start when idle; stop, transcribe, and print the text when recording.",
-                     example: "vtt toggle") { _, services in
-            let dictation = services.dictation
-            guard dictation.allows(.stop) else {
-                // Busy while the mic opens or it transcribes: start says so.
-                try await dictation.start()
-                return ["state": dictation.state.name]
-            }
-            let text = try await dictation.stop(paste: false)
-            return ["state": dictation.state.name, "text": text]
-        },
         AgentCommand(name: "cancel", summary: "Stop recording and throw the audio away. While transcribing, stop waiting (Retry sends it again).",
                      example: "vtt cancel") { _, services in
             ["canceled": await services.dictation.cancel()]
         },
-        AgentCommand(name: "retry", summary: "Send the last failed (or canceled) recording or dropped file again, and print the text. --paste also pastes a recording.",
+        AgentCommand(name: "retry", summary: "Send the last failed (or canceled) recording again, and print the text. --paste also pastes it.",
                      params: [.init(name: "paste", kind: .boolean, help: "also paste the text into the app in front")],
                      example: "vtt retry --json") { args, services in
             let text = try await services.dictation.retry(paste: try args.bool("paste") ?? false)
@@ -91,18 +80,15 @@ enum AgentCommands {
         },
     ]
 
-    /// "system" (or "") is the one macOS uses; otherwise a UID, an exact name, or the one name that contains it.
+    /// "system" (or "") is the one macOS uses; otherwise a UID, or the first name that contains it.
     static func microphone(_ given: String, in microphones: Microphones) throws -> String {
         let wanted = given.trimmingCharacters(in: .whitespaces)
         if wanted.isEmpty || wanted.lowercased() == "system" { return "" }
         microphones.refresh()
-        let all = microphones.all
-        if let found = all.first(where: { $0.uid == wanted || $0.name.caseInsensitiveCompare(wanted) == .orderedSame }) { return found.uid }
-        let matches = all.filter { $0.name.localizedCaseInsensitiveContains(wanted) }
-        if matches.count == 1 { return matches[0].uid }
-        let names = all.map { "\"\($0.name)\"" }.joined(separator: ", ")
-        throw AgentError.usage(matches.isEmpty ? "no microphone called \"\(wanted)\". Use system or one of: \(names)"
-                                               : "\"\(wanted)\" matches more than one microphone. Use one of: \(names)")
+        guard let found = microphones.all.first(where: { $0.uid == wanted || $0.name.localizedCaseInsensitiveContains(wanted) }) else {
+            throw AgentError.usage("no microphone called \"\(wanted)\". Use system or one of: \(microphones.all.map(\.name).joined(separator: ", "))")
+        }
+        return found.uid
     }
 }
 
@@ -138,7 +124,7 @@ extension Services {
             // With the unseen one: "priming" while a held ⌥⌘ opens the mic before it fires.
             "phase": dictation.phaseName,
             // The commands that work right now. Anything else answers busy, not recording, or nothing to retry.
-            "actions": Self.actions(dictation),
+            "actions": dictation.allowedActions.map(\.rawValue),
             "model": dictation.settings.model,
             "modelLoaded": parakeet?.loadedModel == dictation.settings.model,
             "models": Dictionary(uniqueKeysWithValues: Parakeet.Variant.allCases.map { ($0.model, model($0)) }),
@@ -153,11 +139,6 @@ extension Services {
             "historyFile": store.historyURL.path,
             "canRetry": dictation.canRetry,
         ]
-        switch dictation.retryable {
-        case .recording?: status["retry"] = "recording"
-        case .file(let file)?: status["retry"] = file.path
-        case nil: break
-        }
         if let outcome = dictation.lastOutcome { status["lastOutcome"] = outcome.name }
         if case .recording = dictation.state { status["recordingSeconds"] = (dictation.elapsed * 10).rounded() / 10 }
         if let error = dictation.lastError { status["lastError"] = error }
@@ -166,15 +147,5 @@ extension Services {
         }
         if FileManager.default.fileExists(atPath: store.recordingURL.path) { status["lastRecording"] = store.recordingURL.path }
         return status
-    }
-
-    /// toggle is in the list whenever start or stop is.
-    static func actions(_ dictation: Dictation) -> [String] {
-        let allowed = dictation.allowedActions
-        var names = allowed.map(\.rawValue)
-        if allowed.contains(.start) || allowed.contains(.stop) {
-            names.insert("toggle", at: names.firstIndex(of: "cancel") ?? names.firstIndex(of: "retry") ?? names.endIndex)
-        }
-        return names
     }
 }

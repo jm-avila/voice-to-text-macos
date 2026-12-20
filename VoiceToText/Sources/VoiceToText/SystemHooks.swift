@@ -140,7 +140,7 @@ final class Permissions {
     }
 }
 
-/// Reading a shortcut from a key press, and showing it in a menu.
+/// Reading a shortcut from a key press.
 extension Shortcut {
     /// Keys whose character is blank or a control code, by key code.
     private static let names: [Int: String] = [
@@ -178,18 +178,6 @@ extension Shortcut {
         // Uppercase unless that changes its length (ß would become SS).
         let upper = plain.uppercased()
         return upper.count == 1 ? upper : plain
-    }
-
-    /// For NSMenuItem.keyEquivalent: printable keys only, "" for the rest (no hint shown).
-    var menuKey: String { key.count == 1 && Self.names[Int(keyCode)] == nil ? key.lowercased() : "" }
-
-    var menuModifiers: NSEvent.ModifierFlags {
-        var flags: NSEvent.ModifierFlags = []
-        if modifiers & Shortcut.control != 0 { flags.insert(.control) }
-        if modifiers & Shortcut.option != 0 { flags.insert(.option) }
-        if modifiers & Shortcut.shift != 0 { flags.insert(.shift) }
-        if modifiers & Shortcut.command != 0 { flags.insert(.command) }
-        return flags
     }
 }
 
@@ -268,11 +256,6 @@ final class HotkeyCenter {
         return false
     }
 
-    /// Lets go of the combo while Settings records a new one, so pressing the
-    /// current one doesn't start dictating. resume() takes it back.
-    func pause() { unregister() }
-    func resume() { retry() }
-
     func unregister() {
         switch registration {
         case .hotKey(let ref): UnregisterEventHotKey(ref)
@@ -347,7 +330,8 @@ final class ShortcutRecorder {
         problem = nil
         peak = 0
         isRecording = true
-        hotkeys.pause()
+        // Lets go of the combo, so pressing the current one doesn't start dictating.
+        hotkeys.unregister()
         // Settings is the key window while recording, so a local monitor sees the press
         // before any menu shortcut does. Returning nil swallows it.
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
@@ -402,6 +386,6 @@ final class ShortcutRecorder {
         monitor = nil
         guard isRecording else { return }
         isRecording = false
-        hotkeys.resume()
+        hotkeys.retry()
     }
 }

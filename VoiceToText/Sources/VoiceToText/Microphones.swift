@@ -13,43 +13,18 @@ nonisolated struct Microphone: Equatable, Sendable {
     var isBluetooth: Bool
 }
 
-/// The Mac's microphones, kept up to date as they come and go, and the one macOS uses by default.
+/// The Mac's microphones, read again when Settings opens, and the one macOS uses by default.
 @Observable
 final class Microphones {
     private(set) var all: [Microphone] = []
     private(set) var systemDefault: Microphone?
-    /// A device came or went, or the default changed.
-    @ObservationIgnored var onChange: () -> Void = {}
-    @ObservationIgnored private var listening = false
-
     init() { refresh() }
-
-    /// Starts following changes (the live app; the self-test and snapshots stay put).
-    func follow() {
-        guard !listening else { return }
-        listening = true
-        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
-            var address = Self.address(selector)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
-                MainActor.assumeIsolated {
-                    self?.refresh()
-                    self?.onChange()
-                }
-            }
-        }
-    }
 
     func refresh() {
         let found = Self.inputs()
         if found != all { all = found }
         let current = Self.defaultInput().flatMap(Self.microphone)
         if current != systemDefault { systemDefault = current }
-    }
-
-    /// Snapshots only: devices this Mac may not have (AirPods). `refresh()` puts the real ones back.
-    func stand(in all: [Microphone], systemDefault: Microphone?) {
-        self.all = all
-        self.systemDefault = systemDefault
     }
 
     /// What a dictation records from with this choice: the chosen one if it is plugged in, else the default.
