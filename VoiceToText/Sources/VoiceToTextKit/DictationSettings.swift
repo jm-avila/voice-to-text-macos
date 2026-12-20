@@ -2,7 +2,7 @@ import Foundation
 
 /// What people can change, saved as settings.json next to history.md.
 public struct DictationSettings: Codable, Equatable, Sendable {
-    public static let models = ["gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1", LocalWhisper.model, Parakeet.model]
+    public static let models = ["gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1", LocalWhisper.model, Parakeet.model, Parakeet.unifiedEnglish]
     /// ISO 639-1 codes offered in Settings. "" lets the model detect the language.
     public static let languages = ["", "en", "es", "ca", "fr", "de", "it", "pt"]
 
@@ -39,6 +39,7 @@ public struct DictationSettings: Codable, Equatable, Sendable {
         switch model {
         case LocalWhisper.model: "Whisper large-v3-turbo (on this Mac)"
         case Parakeet.model: "Parakeet Ultra (on this Mac, fastest)"
+        case Parakeet.unifiedEnglish: "Parakeet Unified (on this Mac, English only)"
         default: "OpenAI \(model)"
         }
     }

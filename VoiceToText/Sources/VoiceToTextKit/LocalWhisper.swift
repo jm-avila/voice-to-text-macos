@@ -122,7 +122,7 @@ public struct RoutingTranscriber: Transcribing {
     public func transcribe(_ file: URL, model: String, language: String?) async throws -> String {
         let route = switch model {
         case LocalWhisper.model: local
-        case Parakeet.model: parakeet
+        case Parakeet.model, Parakeet.unifiedEnglish: parakeet
         default: openAI
         }
         return try await route.transcribe(file, model: model, language: language)

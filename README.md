@@ -124,6 +124,7 @@ without its optional parts (speech synthesis, diarization). The first build fetc
 | OpenAI whisper-1 | `whisper-1` | OpenAI | Per minute | The original hosted Whisper |
 | Whisper large-v3-turbo (on this Mac) | `whisper-large-v3-turbo-local` | Your Mac (whisper.cpp, Metal) | Free | Offline. The model stays loaded and long dictations are transcribed while you talk: about 0.5 s after you let go on an M4 Pro, for 4 s or 23 s. |
 | Parakeet Ultra (on this Mac, fastest) | `parakeet-ultra-local` | Your Mac (FluidAudio, Neural Engine) | Free | **Default.** Offline after a 610 MB download the first time it is used. 0.07 s after you let go for a short dictation, 0.18 s for 23 s. Detects the language itself (25 European languages): English said with Español chosen stays English. |
+| Parakeet Unified (on this Mac, English only) | `parakeet-unified-en-local` | Your Mac (FluidAudio, Neural Engine) | Free | Offline after a 600 MB download the first time it is picked. English only, with punctuation and capitalization; best English accuracy of the local models in FluidAudio's LibriSpeech benchmark (2.15% WER vs 2.6% for TDT v3). Ignores the language setting: Spanish comes out as English-sounding words. Only one Parakeet is kept in memory; picking the other one replaces it. |
 
 ### Speed by model
 
@@ -361,7 +362,9 @@ To go back, quit VoiceToText and restore the line.
 
 [MIT](LICENSE).
 
-The Parakeet model is not in this repo: it downloads from Hugging Face on first use.
+The Parakeet models are not in this repo: they download from Hugging Face on first use.
 [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) (Moondream, post-trained from NVIDIA's
 [parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)) is licensed CC-BY-4.0; the Core ML build is
 [FluidInference/parakeet-ultra-coreml](https://huggingface.co/FluidInference/parakeet-ultra-coreml).
+[Parakeet Unified English](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) (NVIDIA) is licensed CC-BY-4.0; the Core ML build is
+[FluidInference/parakeet-unified-en-0.6b-coreml](https://huggingface.co/FluidInference/parakeet-unified-en-0.6b-coreml).

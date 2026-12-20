@@ -217,6 +217,12 @@ extension Services {
 
     var agentStatus: JSONObject {
         let dictation = self.dictation
+        let parakeetVariant = permissions.parakeetVariant()
+        // Live from the transcriber when it exists; the fakes' values (the selected one's) otherwise.
+        func parakeetModel(_ variant: Parakeet.Variant) -> JSONObject {
+            let fake = variant == parakeetVariant ? permissions.parakeet : .off
+            return Self.model(installed: variant.status.rawValue, parakeet?.residency(of: variant.model) ?? fake)
+        }
         var status: JSONObject = [
             "state": dictation.state.name,
             // With the unseen one: "priming" while a held ⌥⌘ opens the mic before it fires.
@@ -239,12 +245,14 @@ extension Services {
             "localModel": LocalWhisper.status.rawValue,
             // Loaded and waiting: no model load at key-up, and dictations stream.
             "localModelLoaded": server?.isReady ?? false,
-            "parakeetModel": Parakeet.status.rawValue,
-            "parakeetLoaded": parakeet?.isLoaded ?? false,
+            // The selected Parakeet's (Ultra's when another model is selected).
+            "parakeetModel": parakeetVariant.status.rawValue,
+            "parakeetLoaded": parakeet.map { $0.loadedModel == parakeetVariant.model } ?? false,
             "models": [
                 // The models themselves when they exist (live, not the last poll); the fakes' values otherwise.
                 LocalWhisper.model: Self.model(installed: LocalWhisper.status.rawValue, server?.residency ?? permissions.whisper),
-                Parakeet.model: Self.model(installed: Parakeet.status.rawValue, parakeet?.residency ?? permissions.parakeet),
+                Parakeet.model: parakeetModel(.ultra),
+                Parakeet.unifiedEnglish: parakeetModel(.unifiedEnglish),
             ],
         ]
         switch dictation.retryable {

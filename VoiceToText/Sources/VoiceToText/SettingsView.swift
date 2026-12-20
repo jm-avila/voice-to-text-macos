@@ -178,10 +178,10 @@ struct SettingsView: View {
                     case (.noCLI, _): Status(ok: false, text: "Needs whisper.cpp")
                     }
                 }
-                LabeledContent("Parakeet (local)") {
+                LabeledContent("\(permissions.parakeetVariant().name) (local)") {
                     switch (permissions.parakeetModel, permissions.parakeet) {
                     case (.ready, .loading): Loading(text: "Loading…")
-                    case (.noModel, .loading): Loading(text: "Downloading 610 MB…")
+                    case (.noModel, .loading): Loading(text: "Downloading \(permissions.parakeetVariant().size)…")
                     case (_, .failed(let reason)): Failed(reason: reason, retry: reloadModel)
                     case (.ready, .ready): Status(ok: true, text: "Loaded")
                     case (.ready, _): Status(ok: true, text: "Downloaded")
@@ -223,18 +223,18 @@ struct SettingsView: View {
     /// The one hint that matters most for the model in use.
     private var footer: String {
         let local = dictation.settings.model == LocalWhisper.model
-        if let reason = (local ? permissions.whisper : dictation.settings.model == Parakeet.model ? permissions.parakeet : .off).error {
+        if let reason = (local ? permissions.whisper : Parakeet.models.contains(dictation.settings.model) ? permissions.parakeet : .off).error {
             // The reason names the model: "Parakeet: The Internet connection appears to be offline."
             return "\(reason.trimmingCharacters(in: CharacterSet(charactersIn: "."))). Try Again loads it again."
         }
         if local, permissions.localModel != .ready {
             return "For the local model, run VoiceToText/tools/get-model.sh (whisper.cpp and 1.6 GB of model)."
         }
-        let parakeet = dictation.settings.model == Parakeet.model
-        if parakeet, permissions.parakeetModel != .ready {
-            return "Parakeet downloads once (610 MB) when you pick it. A dictation waits for it, or tries again."
+        let parakeet = Parakeet.Variant(model: dictation.settings.model)
+        if let parakeet, permissions.parakeetModel != .ready {
+            return "\(parakeet.name) downloads once (\(parakeet.size)) when you pick it. A dictation waits for it, or tries again."
         }
-        if !local, !parakeet, keyFound == false { return "Add your key: secret set OPENAI_API_KEY -p openai --clip" }
+        if !local, parakeet == nil, keyFound == false { return "Add your key: secret set OPENAI_API_KEY -p openai --clip" }
         return "Accessibility lets VoiceToText paste. Without it, press ⌘V yourself."
     }
 

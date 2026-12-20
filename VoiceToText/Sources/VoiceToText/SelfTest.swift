@@ -613,12 +613,20 @@ enum SelfTest {
         await wait(0.2)
         let waitMenu = NSMenu()
         icon.menuNeedsUpdate(waitMenu)
-        let expectedWait = Parakeet.status == .ready ? "Loading Parakeet…" : "Downloading Parakeet (610 MB)…"
+        let expectedWait = Parakeet.status == .ready ? "Loading Parakeet Ultra…" : "Downloading Parakeet Ultra (610 MB)…"
         check("while Parakeet loads, the menu says so instead of Transcribing, and offers Cancel",
               waitMenu.items.contains { $0.title == expectedWait } && waitMenu.items.contains { $0.title == "Cancel Transcription" })
         check("and status says what it waits for", result(await agent("status"))?["waiting"] as? String == expectedWait)
         await dictation.cancel()
         _ = await downloading.value
+        // The English one names itself, with its own size.
+        dictation.settings.model = Parakeet.unifiedEnglish
+        let unified = Parakeet.Variant.unifiedEnglish
+        let unifiedWait = unified.status == .ready ? "Loading Parakeet Unified English…" : "Downloading Parakeet Unified English (\(unified.size))…"
+        let unifiedStatus = result(await agent("status"))
+        check("Parakeet Unified English, while it loads, says its own name", permissions.waiting(for: Parakeet.unifiedEnglish) == unifiedWait
+              && (unifiedStatus?["models"] as? JSONObject)?[Parakeet.unifiedEnglish] != nil)
+        dictation.settings.model = Parakeet.model
         permissions.parakeet = .failed("Parakeet: offline")
         let models = result(await agent("status"))?["models"] as? JSONObject
         check("a model that did not load says why in status",

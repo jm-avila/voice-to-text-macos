@@ -72,7 +72,7 @@ nonisolated final class FakeTranscriber: Transcribing, ChunkTranscribing, Sample
     var sampleReply: Result<String, Error> = .success("From memory.")
     private(set) var sampleCalls: [(count: Int, language: String?)] = []
 
-    func transcribe(samples: [Float], language: String?) async throws -> String {
+    func transcribe(samples: [Float], model: String, language: String?) async throws -> String {
         sampleCalls.append((samples.count, language))
         try? await Task.sleep(for: .milliseconds(20))
         return try sampleReply.get()

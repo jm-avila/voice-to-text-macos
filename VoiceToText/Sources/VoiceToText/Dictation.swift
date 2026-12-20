@@ -363,7 +363,7 @@ final class Dictation {
     /// Starts the recorder, with the stream (Whisper) or buffer (Parakeet) for its samples.
     private func openMic() -> Mic {
         let stream = makeStream()
-        let buffer = stream == nil && settings.model == Parakeet.model && sampler != nil ? SampleBuffer() : nil
+        let buffer = stream == nil && Parakeet.models.contains(settings.model) && sampler != nil ? SampleBuffer() : nil
         // A method of the stream or buffer, not a closure written here: this file runs
         // on the main actor, and the samples arrive on the recorder's queue.
         let onAudio = stream?.append ?? buffer?.append
@@ -533,8 +533,8 @@ final class Dictation {
             if let stream = job.stream, let fromStream = try? await stream.finish() {
                 text = fromStream
                 streamed = true
-            } else if settings.model == Parakeet.model, let samples, let sampler, isCurrent(job),
-                      let heard = try? await sampler.transcribe(samples: samples, language: language) {
+            } else if Parakeet.models.contains(settings.model), let samples, let sampler, isCurrent(job),
+                      let heard = try? await sampler.transcribe(samples: samples, model: settings.model, language: language) {
                 text = heard
                 inMemory = true
             } else {

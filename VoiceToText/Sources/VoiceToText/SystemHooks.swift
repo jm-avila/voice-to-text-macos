@@ -67,8 +67,10 @@ final class Permissions {
     }
     /// Polled too, so Settings shows "Downloaded" once tools/get-model.sh finishes.
     private(set) var localModel = LocalWhisper.status
-    /// Shows "Downloaded" once Parakeet's first download finishes.
+    /// Shows "Downloaded" once the selected Parakeet's first download finishes.
     private(set) var parakeetModel = Parakeet.status
+    /// The Parakeet selected (Ultra when another model is): Services wires it.
+    @ObservationIgnored var parakeetVariant: () -> Parakeet.Variant = { .ultra }
     /// Whether each local model is loaded, loading, or failed. Set by polling, and by the self-test.
     var whisper = ModelResidency.off
     var parakeet = ModelResidency.off
@@ -78,8 +80,8 @@ final class Permissions {
     /// While a dictation waits for its model to load (or download): what to say instead of "Transcribing…".
     /// Only Parakeet: Whisper never waits for its server (whisper-cli takes over).
     func waiting(for model: String) -> String? {
-        guard model == Parakeet.model, parakeet == .loading else { return nil }
-        return parakeetModel == .ready ? "Loading Parakeet…" : "Downloading Parakeet (610 MB)…"
+        guard let variant = Parakeet.Variant(model: model), parakeet == .loading else { return nil }
+        return variant.status == .ready ? "Loading \(variant.name)…" : "Downloading \(variant.name) (\(variant.size))…"
     }
     @ObservationIgnored private var timer: Timer?
 
@@ -101,7 +103,7 @@ final class Permissions {
         if changed { onChange() }
         let local = LocalWhisper.status
         if local != localModel { localModel = local }
-        let parakeet = Parakeet.status
+        let parakeet = parakeetVariant().status
         if parakeet != parakeetModel { parakeetModel = parakeet }
         if let loaded = residency() {
             if loaded.whisper != whisper { whisper = loaded.whisper }

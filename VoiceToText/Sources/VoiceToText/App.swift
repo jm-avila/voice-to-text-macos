@@ -67,10 +67,11 @@ final class Services {
         }
         microphoneChoice.uid = dictation.settings.microphone
         dictation.ready = { [unowned self] in permissions.missing.isEmpty }
-        permissions.residency = { [server, parakeet] in
+        permissions.parakeetVariant = { [unowned self] in Parakeet.Variant(model: dictation.settings.model) ?? .ultra }
+        permissions.residency = { [server, parakeet, unowned self] in
             // The fakes have neither: the self-test and snapshots set them by hand.
             guard server != nil || parakeet != nil else { return nil }
-            return (server?.residency ?? .off, parakeet?.residency ?? .off)
+            return (server?.residency ?? .off, parakeet?.residency(of: dictation.settings.model) ?? .off)
         }
         dictation.blocked = { [unowned self] in
             guard !permissions.missing.isEmpty else { return false }
@@ -129,9 +130,9 @@ final class Services {
             }
         }
         if let parakeet {
-            if model == Parakeet.model {
+            if Parakeet.models.contains(model) {
                 // A failure (no network for the first download) shows in Settings; the next dictation loads again.
-                Task { _ = try? await parakeet.load(); permissions.refresh() }
+                Task { _ = try? await parakeet.load(model); permissions.refresh() }
             } else {
                 parakeet.unload()
             }

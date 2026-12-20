@@ -396,7 +396,8 @@ struct LocalModel {
         let file = URL(fileURLWithPath: "/a.m4a")
         #expect(try await router.transcribe(file, model: LocalWhisper.model, language: nil) == "local")
         #expect(try await router.transcribe(file, model: Parakeet.model, language: nil) == "parakeet")
-        for model in DictationSettings.models where ![LocalWhisper.model, Parakeet.model].contains(model) {
+        #expect(try await router.transcribe(file, model: Parakeet.unifiedEnglish, language: nil) == "parakeet")
+        for model in DictationSettings.models where !([LocalWhisper.model] + Parakeet.models).contains(model) {
             #expect(try await router.transcribe(file, model: model, language: nil) == "openai")
         }
     }
@@ -407,6 +408,8 @@ struct LocalModel {
         #expect(DictationSettings.modelName(LocalWhisper.model) == "Whisper large-v3-turbo (on this Mac)")
         #expect(DictationSettings.models.contains(Parakeet.model))
         #expect(DictationSettings.modelName(Parakeet.model) == "Parakeet Ultra (on this Mac, fastest)")
+        #expect(DictationSettings.models.contains(Parakeet.unifiedEnglish))
+        #expect(DictationSettings.modelName(Parakeet.unifiedEnglish) == "Parakeet Unified (on this Mac, English only)")
         #expect(DictationSettings.modelName("gpt-4o-transcribe") == "OpenAI gpt-4o-transcribe")
     }
 

@@ -4,7 +4,7 @@ import VoiceToTextKit
 
 /// A small glass capsule at the bottom of the screen while dictating:
 /// "Opening the mic…", then a red mic with a level meter and the time, then
-/// "Transcribing…" (or "Downloading Parakeet…" while it waits for the model), then the result for a moment. It never takes focus or
+/// "Transcribing…" (or "Downloading Parakeet Ultra…" while it waits for the model), then the result for a moment. It never takes focus or
 /// clicks, so your typing and the paste go to the app you are in.
 final class RecordingHUD {
     static let size = NSSize(width: 480, height: 120)
