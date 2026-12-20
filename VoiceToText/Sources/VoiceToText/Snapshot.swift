@@ -6,9 +6,8 @@ import VoiceToTextKit
 ///   APP_STORE=/tmp/VoiceToText-test.store APP_SEED=1 APP_SNAPSHOT=/tmp/VoiceToText-shots ~/Applications/VoiceToText.app/Contents/MacOS/VoiceToText
 /// drives a real dictation with the fake mic and transcriber and writes
 /// hud-<state>-light.png and -dark.png for every HUD state, then
-/// settings-light.png and -dark.png (and settings-voice-, settings-voice-phrases-, settings-voice-denied-, settings-mic-bluetooth-, settings-custom-, settings-recording-),
-/// then quits. Each PNG gets a
-/// <name>-layout.json with the grid probes (tools/check-layout.swift).
+/// settings-light.png and -dark.png (and settings-mic-bluetooth-, settings-failed-, settings-custom-, settings-recording-),
+/// then quits.
 /// APP_SNAPSHOT_PAGES=hud,settings limits the groups.
 enum Snapshot {
     static var requested: Bool { !(ProcessInfo.processInfo.environment["APP_SNAPSHOT"] ?? "").isEmpty }
@@ -26,7 +25,7 @@ enum Snapshot {
         let only = env["APP_SNAPSHOT_PAGES"].map { Set($0.split(separator: ",").map(String.init)) }
         func wanted(_ group: String) -> Bool { only?.contains(group) ?? true }
         let dictation = services.dictation
-        guard let recorder = dictation.recorder.base as? FakeRecorder,
+        guard let recorder = dictation.recorder as? FakeRecorder,
               let transcriber = dictation.transcriber as? FakeTranscriber else { return false }
         // Settings takes keys while it is shown. Typing in another app during a run would land in it.
         _ = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { _ in nil }
@@ -73,7 +72,7 @@ enum Snapshot {
                     // Waiting for Parakeet to load instead of transcribing.
                     let model = dictation.settings.model
                     dictation.settings.model = Parakeet.model
-                    services.permissions.parakeet = .loading
+                    services.permissions.residency = .loading
                     recorder.startDelay = .milliseconds(50)
                     try? await dictation.start()
                     let waiting = Task { _ = try? await dictation.stop(paste: true) }
@@ -81,7 +80,7 @@ enum Snapshot {
                     shoot("hud-loading", mode)
                     await dictation.cancel()
                     await waiting.value
-                    services.permissions.parakeet = .off
+                    services.permissions.residency = .off
                     dictation.settings.model = model
                     // Copied only (no Accessibility), then an API error.
                     recorder.startDelay = .milliseconds(50)
@@ -91,8 +90,8 @@ enum Snapshot {
                     _ = try? await dictation.stop(paste: true)
                     await pause(0.2)
                     shoot("hud-copied", mode)
-                    transcriber.reply = .failure(TranscriptionError.api(status: 401, message:
-                        "Incorrect API key provided: sk-proj-****abcd. You can find your API key at https://platform.openai.com/account/api-keys."))
+                    transcriber.reply = .failure(TranscriptionError.local("Parakeet Ultra: The Internet connection appears to be offline."))
+                    transcriber.sampleReply = transcriber.reply
                     try? await dictation.start()
                     _ = try? await dictation.stop(paste: true)
                     await pause(0.2)
@@ -102,7 +101,7 @@ enum Snapshot {
                 }
             }
             if wanted("settings") {
-                // The test copy's own grants don't matter: the same shots on every Mac. (settings-voice-denied has one missing.)
+                // The test copy's own grants don't matter: the same shots on every Mac. 
                 services.permissions.accessibility = true
                 services.permissions.microphone = .granted
                 for mode in ["light", "dark"] {
@@ -110,24 +109,6 @@ enum Snapshot {
                     services.settingsWindow.show()
                     await pause(1)
                     capture(to: "\(dir)/settings-\(mode).png", window: services.settingsWindow.nsWindow)
-                    // S-020: voice commands on and listening, then with the microphone not allowed.
-                    let microphone = services.permissions.microphone
-                    dictation.settings.voiceCommands = true
-                    await pause(0.8)
-                    capture(to: "\(dir)/settings-voice-\(mode).png", window: services.settingsWindow.nsWindow)
-                    services.voice.showsPhrases = true
-                    await pause(0.5)
-                    capture(to: "\(dir)/settings-voice-phrases-\(mode).png", window: services.settingsWindow.nsWindow)
-                    services.voice.showsPhrases = false
-                    (services.voice.source as? FakeVoiceMic)?.usesMicrophone = true
-                    services.permissions.microphone = .denied
-                    await services.voice.sync().value
-                    await pause(0.5)
-                    capture(to: "\(dir)/settings-voice-denied-\(mode).png", window: services.settingsWindow.nsWindow)
-                    (services.voice.source as? FakeVoiceMic)?.usesMicrophone = false
-                    services.permissions.microphone = microphone
-                    dictation.settings.voiceCommands = false
-                    await pause(0.5)
                     // S-021: AirPods as the system's mic: the note says they are slow and lower the sound.
                     let airPods = Microphone(uid: "airpods-snapshot", name: "AirPods Pro", isBluetooth: true)
                     services.microphones.stand(in: [airPods] + services.microphones.all, systemDefault: airPods)
@@ -136,10 +117,10 @@ enum Snapshot {
                     services.microphones.refresh()
                     await pause(0.3)
                     // A model that did not load: why, and Try Again.
-                    services.permissions.parakeet = .failed("Parakeet: The Internet connection appears to be offline.")
+                    services.permissions.residency = .failed("Parakeet Ultra: The Internet connection appears to be offline.")
                     await pause(0.5)
                     capture(to: "\(dir)/settings-failed-\(mode).png", window: services.settingsWindow.nsWindow)
-                    services.permissions.parakeet = .off
+                    services.permissions.residency = .off
                     // S-011: a changed shortcut (Reset shows), then recording one after a refused ⇧D.
                     let custom = Shortcut(keyCode: 2, modifiers: Shortcut.option | Shortcut.command, key: "D")
                     _ = services.hotkeys.change(to: custom)
@@ -183,8 +164,6 @@ enum Snapshot {
             window.orderFrontRegardless()
             window.makeKey()
         }
-        let size = window.contentView?.bounds.size ?? .zero
-        GridProbes.shared.write(to: path.replacingOccurrences(of: ".png", with: "-layout.json"), window: size)
         try? FileManager.default.removeItem(atPath: path)
         // The first capture of a run sometimes misses the window. Try three times.
         for _ in 1...3 {

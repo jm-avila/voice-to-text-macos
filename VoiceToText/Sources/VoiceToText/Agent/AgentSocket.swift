@@ -120,8 +120,7 @@ nonisolated enum AgentSocket {
         }
         guard connected == 0 else { throw AgentError.unavailable("not running") }
         write(client, request + Data("\n".utf8))
-        // `stop` waits for OpenAI: a long recording takes a while to upload and transcribe.
-        // Longer than the app's own 600 s transcription timeout, so the app answers first.
+        // `stop` may wait for the model's first download.
         var timeout = timeval(tv_sec: 900, tv_usec: 0)
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         return readLine(client)
@@ -136,7 +135,7 @@ nonisolated enum AgentSocket {
         if bundle.pathExtension == "app" {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             var arguments = ["-g", "-n", bundle.path]
-            for key in ["APP_STORE", "APP_AGENT_SOCKET", "APP_FAKE_MIC", "APP_NO_PASTE"] {
+            for key in ["APP_STORE", "APP_AGENT_SOCKET"] {
                 if let value = ProcessInfo.processInfo.environment[key] { arguments += ["--env", "\(key)=\(value)"] }
             }
             // Only a test run (APP_STORE set) may open a second copy.

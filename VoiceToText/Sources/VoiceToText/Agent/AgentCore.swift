@@ -1,7 +1,7 @@
 import Foundation
 
 // The agent interface: one list of commands (AgentCommands.swift) that the
-// CLI, its help, and the MCP server all read. Commands run inside the app,
+// CLI and its help read. Commands run inside the app,
 // on the main actor, so the menu bar icon and the HUD update live. They are
 // async: `start` waits for the mic, `stop` for the transcription.
 
@@ -25,10 +25,6 @@ struct AgentCommand {
     var summary: String
     var params: [Param] = []
     var example: String
-    /// Only reads. Agents may run it without asking.
-    var readOnly = false
-    /// Removes data or cannot be undone. Without --yes it only reports what it would do.
-    var destructive = false
     var run: @MainActor (Args, Services) async throws -> Any
 }
 
@@ -57,8 +53,6 @@ struct Args {
         default: throw AgentError.usage("--\(name) must be true or false, not \"\(raw)\"")
         }
     }
-
-    var confirmed: Bool { (try? bool("yes")) == true }
 }
 
 /// An error with a stable code an agent can branch on, a message that says
@@ -110,9 +104,6 @@ nonisolated enum JSON {
         String(decoding: data(object), as: UTF8.self)
     }
 
-    static func date(_ date: Date) -> String {
-        date.formatted(.iso8601)
-    }
 }
 
 nonisolated enum AgentBinary {

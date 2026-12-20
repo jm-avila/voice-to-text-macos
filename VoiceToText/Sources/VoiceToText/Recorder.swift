@@ -33,7 +33,7 @@ nonisolated enum RecorderError: LocalizedError {
 
 /// AVAudioEngine: the mic's audio, resampled to 16 kHz mono, goes to an
 /// AAC file (48 kbps, about 6 KB a second, the bash tool's format) and, while
-/// the local model streams, to `onAudio`. The tap only copies samples; the
+/// Parakeet, to `onAudio`. The tap only copies samples; the
 /// rest runs on one serial queue, which owns every piece of state here:
 /// opening a cold mic can block for seconds, and the main thread must keep
 /// drawing the HUD meanwhile.
@@ -80,16 +80,14 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
         throw RecorderError.silent(timeout)
     }
 
-    /// Opens the mic. With no file the audio only goes to `onAudio` (the voice command listener).
-    private func open(file url: URL?, onAudio: (@Sendable ([Float]) -> Void)?) async throws {
+    /// Opens the mic: its audio goes to the file and to `onAudio`.
+    private func open(file url: URL, onAudio: (@Sendable ([Float]) -> Void)?) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 do {
-                    if let url {
-                        try? FileManager.default.removeItem(at: url)
-                        self.file = try AVAudioFile(forWriting: url, settings: Self.settings,
-                                                    commonFormat: .pcmFormatFloat32, interleaved: false)
-                    }
+                    try? FileManager.default.removeItem(at: url)
+                    self.file = try AVAudioFile(forWriting: url, settings: Self.settings,
+                                                commonFormat: .pcmFormatFloat32, interleaved: false)
                     self.onAudio = onAudio
                     self.written = 0
                     try self.startEngine()
@@ -226,19 +224,4 @@ nonisolated final class MicRecorder: AudioRecording, @unchecked Sendable {
     func level() -> Float {
         Float(bitPattern: lastLevel.load(ordering: .relaxed))
     }
-}
-
-/// The voice command listener's microphone while no dictation runs: the same
-/// engine and resampling, with no file. Its own instance, closed before the
-/// dictation's recorder opens, so two engines never hold the mic at once.
-extension MicRecorder: VoiceAudioSource {
-    var usesMicrophone: Bool { true }
-
-    func listen(onAudio: @escaping @Sendable ([Float]) -> Void) async throws {
-        // Never asks: turning voice commands on does (VoiceControl).
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { throw RecorderError.microphoneOff }
-        try await open(file: nil, onAudio: onAudio)
-    }
-
-    func hush() async { await cancel() }
 }

@@ -10,15 +10,13 @@ import VoiceToTextKit
 ///                     would repeat macOS's orange mic indicator next to it
 ///   three dots        transcribing, one lit at a time
 ///   checkmark / ✕     for a moment after a paste or copy, or a failure
-/// It always shows while the app runs, so Settings is a click away. Settings can make a click
-/// dictate (right-click or ⌥-click opens the menu). An audio file dropped on it is transcribed and copied.
+/// It always shows while the app runs, so Settings is a click away. An audio file dropped on it is transcribed and copied.
 final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let dictation: Dictation
     private let hotkeys: HotkeyCenter
     private let permissions: Permissions
-    private let voice: VoiceControl
     private let openSettings: () -> Void
     /// What is on screen, for the self-test: an SF Symbol name, or "level" / "dots" for the drawn ones.
     private(set) var symbolName = ""
@@ -31,19 +29,15 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     var isShown: Bool { item.isVisible }
     /// The icon's window, for snapshots.
     var window: NSWindow? { item.button?.window }
-    var clickDictates: Bool { item.menu == nil }
     private var seenFailures = 0
-    private var menuIsOpen = false
     private let dot = NSView()
     private var timer: Timer?
     private var timerInterval: TimeInterval?
     /// Which of the three dots is lit while transcribing.
     private var frame = 0
 
-    init(dictation: Dictation, hotkeys: HotkeyCenter, permissions: Permissions, voice: VoiceControl,
-         openSettings: @escaping () -> Void) {
+    init(dictation: Dictation, hotkeys: HotkeyCenter, permissions: Permissions, openSettings: @escaping () -> Void) {
         self.dictation = dictation
-        self.voice = voice
         self.permissions = permissions
         self.hotkeys = hotkeys
         self.openSettings = openSettings
@@ -51,10 +45,6 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
         menu.delegate = self
         item.menu = menu
         if let button = item.button {
-            // Used only when a click dictates: with a menu set, a click opens it instead.
-            button.target = self
-            button.action = #selector(clicked)
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             dot.wantsLayer = true
             dot.layer?.backgroundColor = NSColor.systemRed.cgColor
             dot.layer?.cornerRadius = Self.dotSize / 2
@@ -71,8 +61,6 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
 
     /// After any change of state, notice, or settings.
     func refresh() {
-        let settings = dictation.settings
-        if !menuIsOpen { item.menu = settings.clickToDictate ? nil : menu }
         updateTimer()
         redraw()
     }
@@ -93,7 +81,7 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
         case (.idle, _):
             symbolName = "waveform"
             tip = needsAccess ? "VoiceToText needs \(permissions.missing.map(\.title).joined(separator: " and ")). Open the menu"
-                : hasFailureDot ? "VoiceToText: the last try failed. Open the menu" : "VoiceToText: \(invitation)"
+                : hasFailureDot ? "VoiceToText: the last try failed. Open the menu" : "VoiceToText: press \(hotkeys.combo.symbols) to dictate"
         case (.starting, _):
             symbolName = "mic"
             tip = "Opening the mic. Wait to talk"
@@ -189,30 +177,9 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
         return image
     }
 
-    // MARK: Click
-
-    @objc private func clicked() {
-        let event = NSApp.currentEvent
-        let wantsMenu = event?.type == .rightMouseUp || event?.modifierFlags.contains(.option) == true
-            || event?.modifierFlags.contains(.control) == true
-        switch dictation.state {
-        case .idle where !wantsMenu, .recording where !wantsMenu:
-            Task { await dictation.toggle() }
-        default:
-            // Also while the mic opens or it transcribes: the menu can cancel.
-            showMenu()
-        }
-    }
-
-    private func showMenu() {
-        item.menu = menu
-        item.button?.performClick(nil)   // returns when the menu closes
-        item.menu = dictation.settings.clickToDictate ? nil : menu
-    }
-
     // MARK: Drop
 
-    /// Audio, or an MP4 or QuickTime movie: what both OpenAI and afconvert (the local model) read.
+    /// Audio, or an MP4 or QuickTime movie: what the model's audio reader takes.
     static func audioFile(_ url: URL) -> Bool {
         guard url.isFileURL, let type = UTType(filenameExtension: url.pathExtension) else { return false }
         return [UTType.audio, .mpeg4Movie, .quickTimeMovie].contains { type.conforms(to: $0) }
@@ -241,13 +208,11 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
     // MARK: Menu
 
     func menuWillOpen(_ menu: NSMenu) {
-        menuIsOpen = true
         seenFailures = dictation.failures
         dot.isHidden = true
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        menuIsOpen = false
         refresh()
     }
 
@@ -296,18 +261,11 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
         if hotkeys.isTaken {
             menu.addItem(disabled("\(shortcut) is taken by another app. See Settings"))
         }
-        // Voice command mode keeps the microphone on: one click turns it off, or back on.
-        let voiceItem = action("Voice Commands") { [dictation] in dictation.settings.voiceCommands.toggle() }
-        voiceItem.state = voice.isEnabled ? .on : .off
-        voiceItem.toolTip = Self.voiceTip(voice.status, phrases: dictation.settings.voicePhrases)
-        menu.addItem(voiceItem)
-
-        // One click between the two languages the person speaks. Pinning one is
-        // faster than detecting it, but speech in the other one comes out translated.
+        // One click between the languages. Unified English ignores it.
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "Language"))
         let current = dictation.settings.language
-        for code in Self.quickLanguages + (Self.quickLanguages.contains(current) ? [] : [current]) {
+        for code in DictationSettings.languages {
             let item = action(SettingsView.languageName(code)) { [dictation] in dictation.settings.language = code }
             item.state = code == current ? .on : .off
             menu.addItem(item)
@@ -333,33 +291,12 @@ final class StatusItem: NSObject, NSMenuDelegate, NSWindowDelegate {
         menu.addItem(action("Quit VoiceToText", key: "q") { NSApp.terminate(nil) })
     }
 
-    /// Spanish first: the default the person picked.
-    static let quickLanguages = ["es", "en"]
-
     private var headline: String {
         switch dictation.state {
-        case .idle: dictation.lastError.map { "Last try failed: \(Self.short($0))" } ?? invitation.prefix(1).uppercased() + invitation.dropFirst()
+        case .idle: dictation.lastError.map { "Last try failed: \(Self.short($0))" } ?? "Press \(hotkeys.combo.symbols) to dictate"
         case .starting: "Opening the mic…"
         case .recording: "Recording \(Elapsed.text(dictation.elapsed))"
         case .transcribing: permissions.waiting(for: dictation.settings.model) ?? "Transcribing…"
-        }
-    }
-
-    /// How to start: the shortcut, and the phrase while voice commands listen.
-    private var invitation: String {
-        guard voice.isListening, let phrase = dictation.settings.voicePhrases.start.first else {
-            return "press \(hotkeys.combo.symbols) to dictate"
-        }
-        return "press \(hotkeys.combo.symbols) or say \u{201C}\(phrase)\u{201D}"
-    }
-
-    static func voiceTip(_ status: VoiceControl.Status, phrases: VoicePhrases) -> String {
-        switch status {
-        case .off: "Say a phrase to start and stop dictation. The microphone stays on while this is on."
-        case .listening: "Listening for: \(VoicePhrases.list(phrases.start + phrases.stop + phrases.cancel))"
-        case .needsMicrophone: "Not listening: the microphone is not allowed"
-        case .preparing: "Getting the speech model…"
-        case .failed(let reason): "Not listening: \(reason)"
         }
     }
 

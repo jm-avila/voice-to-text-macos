@@ -123,17 +123,13 @@ final class Sounds {
     }
 }
 
-/// One opening of the mic, and where its samples go while it records.
+/// One opening of the mic; its samples are kept for key-up.
 private final class Mic {
     let opening: Task<Void, Error>
-    /// Local Whisper with its server loaded: transcribed while it is spoken.
-    let stream: StreamingTranscription?
-    /// Parakeet: kept for key-up.
-    let buffer: SampleBuffer?
+    let buffer: SampleBuffer
 
-    init(opening: Task<Void, Error>, stream: StreamingTranscription?, buffer: SampleBuffer?) {
+    init(opening: Task<Void, Error>, buffer: SampleBuffer) {
         self.opening = opening
-        self.stream = stream
         self.buffer = buffer
     }
 }
@@ -142,20 +138,14 @@ private final class Mic {
 private final class Job {
     /// What Retry sends again if it fails or is canceled.
     let source: Retryable
-    var stream: StreamingTranscription?
     /// The recorder finishing the file at key-up. A cancel makes the next start (and Retry) wait for it.
     var stopping: Task<TimeInterval, Never>?
-    /// Stopped by voice: the stop phrases to take out of the text.
-    let trimming: [String]?
 
-    init(_ source: Retryable, trimming: [String]? = nil) {
-        self.source = source
-        self.trimming = trimming
-    }
+    init(_ source: Retryable) { self.source = source }
 }
 
-/// Where a dictation is. Each case holds what only it has, so a stream with no
-/// mic, or a cancel left over from an earlier start, cannot happen.
+/// Where a dictation is. Each case holds what only it has, so a cancel left over
+/// from an earlier start cannot happen.
 private enum Phase {
     case idle
     /// A modifiers-only shortcut is held: the mic opens, unseen, before it fires on release.
@@ -187,31 +177,24 @@ final class Dictation {
     private(set) var failures = 0
     /// Key-up to text of the last dictation: how fast it felt.
     private(set) var lastLatency: Duration?
-    /// The last dictation was transcribed while it was spoken (no whole file at key-up).
-    private(set) var lastStreamed = false
     /// The last dictation went to Parakeet from memory, not through the file.
     private(set) var lastInMemory = false
     var settings: DictationSettings {
         didSet {
             guard settings != oldValue else { return }
             store.save(settings)
-            onChange()   // the menu bar icon follows clickToDictate
             onSettingsChange()
         }
     }
 
     @ObservationIgnored let store: Store
     @ObservationIgnored let recorder: AudioRecording
-    @ObservationIgnored let transcriber: Transcribing
-    /// The local model's server: pieces go to it while the person talks. nil: whole files only.
-    @ObservationIgnored let streamer: ChunkTranscribing?
-    /// Parakeet: the samples go to it from memory at key-up. nil: the file.
-    @ObservationIgnored let sampler: SampleTranscribing?
+    @ObservationIgnored let transcriber: Transcribing & SampleTranscribing
     @ObservationIgnored let paster: Paster
     @ObservationIgnored let sounds = Sounds()
     /// Runs after every change of state or notice: the status item and HUD redraw.
     @ObservationIgnored var onChange: () -> Void = {}
-    /// Runs after the settings change: the local model's server starts or stops with the model.
+    /// Runs after the settings change: the selected model loads.
     @ObservationIgnored var onSettingsChange: () -> Void = {}
     /// True when the hotkey, the menu, or a click must not start: the mic or
     /// paste is missing. It shows the person what to allow instead. The CLI skips it.
@@ -221,16 +204,11 @@ final class Dictation {
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     /// The recorder still closing after a cancel or a dropped early mic. The next start waits for it.
     @ObservationIgnored private var canceling: Task<Void, Never>?
-    /// The kept recording was stopped by voice: Retry takes the stop phrase out too.
-    @ObservationIgnored private var keptTrimming: [String]?
 
-    init(store: Store, recorder: AudioRecording, transcriber: Transcribing, streamer: ChunkTranscribing? = nil,
-         sampler: SampleTranscribing? = nil, paster: Paster) {
+    init(store: Store, recorder: AudioRecording, transcriber: Transcribing & SampleTranscribing, paster: Paster) {
         self.store = store
         self.recorder = recorder
         self.transcriber = transcriber
-        self.streamer = streamer
-        self.sampler = sampler
         self.paster = paster
         settings = store.loadSettings()
         history = store.loadHistory()
@@ -281,24 +259,6 @@ final class Dictation {
         }
     }
 
-    /// A spoken command (voice command mode), checked against the same table as
-    /// the shortcut: start when idle, stop and paste while recording (without the
-    /// stop phrase), cancel while there is something to cancel. True when it did it.
-    func hear(_ command: VoiceCommand) async -> Bool {
-        switch command {
-        case .start:
-            // Not while a held shortcut opens the mic: that press is already starting one.
-            guard case .idle = phase, allows(.start), !blocked() else { return false }
-            return (try? await start()) != nil
-        case .stop:
-            guard allows(.stop) else { return false }
-            return (try? await stop(paste: true, trimming: settings.voicePhrases.stop)) != nil
-        case .cancel:
-            guard allows(.cancel) else { return false }
-            return await cancel()
-        }
-    }
-
     /// A modifiers-only shortcut is held: the mic starts opening now, before
     /// it is let go (that is when it fires). Nothing shows until then. If it was
     /// another shortcut (⌥⌘I), `dropEarly` throws the audio away.
@@ -346,12 +306,10 @@ final class Dictation {
         do {
             try await mic.opening.value
         } catch {
-            mic.stream?.cancel()
             fail(error)
             throw error
         }
         guard case .starting(let current, let cancelRequested) = phase, current === mic, !cancelRequested else {
-            mic.stream?.cancel()
             await recorder.cancel()
             update(.idle, notice: .canceled)
             throw DictationError.canceled
@@ -360,24 +318,22 @@ final class Dictation {
         if settings.sounds { sounds.play(.start) }
     }
 
-    /// Starts the recorder, with the stream (Whisper) or buffer (Parakeet) for its samples.
+    /// Starts the recorder, with a buffer for its samples.
     private func openMic() -> Mic {
-        let stream = makeStream()
-        let buffer = stream == nil && Parakeet.models.contains(settings.model) && sampler != nil ? SampleBuffer() : nil
-        // A method of the stream or buffer, not a closure written here: this file runs
+        let buffer = SampleBuffer()
+        // The buffer's method, not a closure written here: this file runs
         // on the main actor, and the samples arrive on the recorder's queue.
-        let onAudio = stream?.append ?? buffer?.append
+        let onAudio = buffer.append
         let url = store.recordingURL
         let opening = Task { [recorder, canceling] in
             await canceling?.value
             try await recorder.start(to: url, timeout: Self.micTimeout, onAudio: onAudio)
         }
-        return Mic(opening: opening, stream: stream, buffer: buffer)
+        return Mic(opening: opening, buffer: buffer)
     }
 
-    /// Stops sending its samples anywhere and closes the recorder once it has opened.
+    /// Closes the recorder once it has opened.
     private func close(_ mic: Mic) -> Task<Void, Never> {
-        mic.stream?.cancel()
         let task = Task { [recorder] in
             _ = try? await mic.opening.value
             await recorder.cancel()
@@ -388,32 +344,27 @@ final class Dictation {
 
     /// Stops, transcribes, and saves to history. `paste` puts the text in
     /// the front app (the hotkey); the CLI only wants the text back.
-    /// `trimming`: stopped by voice, so the text ends with one of these phrases, which goes.
-    func stop(paste: Bool, trimming: [String]? = nil) async throws -> String {
+    func stop(paste: Bool) async throws -> String {
         guard case .recording(let mic, _) = phase else { throw DictationError.notRecording }
         // The cue plays on the press: capture ends right after it.
         if settings.sounds { sounds.play(.stop) }
         let keyUp = ContinuousClock.now
-        lastStreamed = false
         lastInMemory = false
-        keptTrimming = trimming
-        let job = Job(.recording, trimming: trimming)
-        job.stream = mic.stream
+        let job = Job(.recording)
         update(.transcribing(job))
-        // After the recorder stopped: every sample is in the stream and the file is finished.
+        // After the recorder stopped: every sample is in the buffer and the file is finished.
         let stopping = Task { [recorder] in await recorder.stop() }
         job.stopping = stopping
         let recorded = await stopping.value
-        let samples = mic.buffer?.take()
+        let samples = mic.buffer.take()
         guard recorded >= Self.shortest else {
-            mic.stream?.cancel()
             guard isCurrent(job) else { throw DictationError.canceled }
             update(.idle, notice: .nothingHeard)
             return ""
         }
         // All of it, or the file. The recorder hands over every sample it writes, so
         // this only fails past the buffer's limit (a very long dictation).
-        let whole = samples.flatMap { Double($0.count) >= recorded * Double(WAV.rate) * 0.9 ? $0 : nil }
+        let whole = Double(samples.count) >= recorded * 16_000 * 0.9 ? samples : nil
         return try await transcribeRecording(job, paste: paste, samples: whole, since: keyUp)
     }
 
@@ -428,7 +379,7 @@ final class Dictation {
             dropEarly()
             // A cancel during key-up: the file may still be finishing.
             await canceling?.value
-            let job = Job(.recording, trimming: keptTrimming)
+            let job = Job(.recording)
             update(.transcribing(job))
             return try await transcribeRecording(job, paste: paste, since: .now)
         }
@@ -449,7 +400,6 @@ final class Dictation {
             await close(mic).value
             return true
         case .transcribing(let job):
-            job.stream?.cancel()
             // Canceled during key-up: the recorder is still closing the file. A start or Retry waits for it.
             if let stopping = job.stopping { canceling = Task { _ = await stopping.value } }
             retryable = job.source
@@ -507,34 +457,21 @@ final class Dictation {
         if state == .idle { show(.copied) }
     }
 
-    /// A stream when the local model's server is ready: the language is the one chosen at the start.
-    private func makeStream() -> StreamingTranscription? {
-        guard settings.model == LocalWhisper.model, let streamer, streamer.isReady else { return nil }
-        let language = settings.languageCode
-        return StreamingTranscription { wav, prompt in
-            try await streamer.transcribe(wav: wav, language: language, prompt: prompt)
-        }
-    }
-
     /// The job is still the one being transcribed: no cancel came since.
     private func isCurrent(_ job: Job) -> Bool {
         if case .transcribing(let current) = phase { current === job } else { false }
     }
 
-    /// The streamed text, Parakeet's from the samples in memory, or the whole
-    /// file when there was neither or they failed.
+    /// Parakeet's text from the samples in memory, or from the file when there are
+    /// none (Retry, a very long dictation) or they failed.
     private func transcribeRecording(_ job: Job, paste: Bool, samples: [Float]? = nil,
                                      since start: ContinuousClock.Instant) async throws -> String {
         var text: String
         // Kept here until it is known this job was not canceled: a late one must not change the next one's numbers.
-        var streamed = false, inMemory = false
+        var inMemory = false
         do {
-            let language = settings.languageCode
-            if let stream = job.stream, let fromStream = try? await stream.finish() {
-                text = fromStream
-                streamed = true
-            } else if Parakeet.models.contains(settings.model), let samples, let sampler, isCurrent(job),
-                      let heard = try? await sampler.transcribe(samples: samples, model: settings.model, language: language) {
+            if let samples, isCurrent(job),
+               let heard = try? await transcriber.transcribe(samples: samples, model: settings.model, language: settings.languageCode) {
                 text = heard
                 inMemory = true
             } else {
@@ -548,10 +485,7 @@ final class Dictation {
             throw error
         }
         guard isCurrent(job) else { throw DictationError.canceled }
-        // Stopped by voice: the command is not part of what was dictated.
-        if let phrases = job.trimming { text = VoiceMatcher.trim(text, stop: phrases) }
         lastLatency = start.duration(to: .now)
-        lastStreamed = streamed
         lastInMemory = inMemory
         retryable = nil
         lastError = nil

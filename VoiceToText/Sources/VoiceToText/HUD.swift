@@ -70,7 +70,6 @@ struct HUDView: View {
             .padding(.horizontal, Space.lg)
             .padding(.vertical, Space.sm)
             .frame(minHeight: 40)
-            .gridArea("hud", inset: Space.sm)
             // Small glass flips dark over a dark app; the tint under the text keeps it readable.
             .background(Palette.glassTint, in: .rect(cornerRadius: 20))
             .glassEffect(.regular, in: .rect(cornerRadius: 20))
@@ -95,7 +94,6 @@ struct HUDView: View {
                         Image(systemName: "mic.fill")
                             .foregroundStyle(Palette.recording)
                             .symbolEffect(.pulse)
-                            .gridProbe("mic", area: "hud")
                         LevelMeter(level: dictation.recorder.level())
                         Text(Elapsed.text(context.date.timeIntervalSince(since)))
                             .monospacedDigit()

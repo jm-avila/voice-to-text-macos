@@ -29,10 +29,9 @@ final class SettingsWindow {
 
     private func make() -> NSWindow {
         let services = services()
-        let root = SettingsView(dictation: services.dictation, permissions: services.permissions, voice: services.voice,
+        let root = SettingsView(dictation: services.dictation, permissions: services.permissions,
                                 microphones: services.microphones, hotkeys: services.hotkeys, recorder: services.shortcutRecorder, login: services.loginItem,
-                                reloadModel: { services.syncServer() })
-            .themed()
+                                reloadModel: { services.loadModel() })
             .noInitialFocus()
         let controller = NSHostingController(rootView: root)
         controller.sizingOptions = .preferredContentSize
@@ -76,15 +75,12 @@ final class LoginItem {
 struct SettingsView: View {
     @Bindable var dictation: Dictation
     let permissions: Permissions
-    let voice: VoiceControl
     let microphones: Microphones
     let hotkeys: HotkeyCenter
     let recorder: ShortcutRecorder
     let login: LoginItem
-    /// Loads the selected local model again, after it failed.
+    /// Loads the selected model again, after it failed.
     let reloadModel: () -> Void
-    /// Looked up when the window opens: it asks Keychain through /usr/bin/security.
-    @ViewState private var keyFound: Bool?
 
     var body: some View {
         Form {
@@ -147,11 +143,6 @@ struct SettingsView: View {
                     Text("Sounds")
                     Text("Tink when the mic is live, Pop when it stops.")
                 }
-                Toggle(isOn: $dictation.settings.clickToDictate) {
-                    Text("Click Icon to Dictate")
-                    Text("Right-click or ⌥-click the icon for the menu.")
-                }
-                VoiceRows(dictation: dictation, permissions: permissions, voice: voice)
                 Toggle("Open at Login", isOn: Binding(get: { login.isEnabled }, set: { login.set($0) }))
                 if login.needsApproval || login.error != nil {
                     Text(login.error ?? "Allow VoiceToText in System Settings › General › Login Items.")
@@ -161,27 +152,10 @@ struct SettingsView: View {
             }
 
             Section {
-                LabeledContent("OpenAI key") {
-                    switch keyFound {
-                    case nil: ProgressView().controlSize(.small)
-                    case true?: Status(ok: true, text: "In Keychain")
-                    case false?: Status(ok: false, text: "Missing")
-                    }
-                }
-                LabeledContent("Whisper (local)") {
-                    switch (permissions.localModel, permissions.whisper) {
-                    case (_, .loading): Loading(text: "Loading…")
-                    case (_, .failed(let reason)): Failed(reason: reason, retry: reloadModel)
-                    case (.ready, .ready): Status(ok: true, text: "Loaded")
-                    case (.ready, _): Status(ok: true, text: "Downloaded")
-                    case (.noModel, _): Status(ok: false, text: "Not downloaded")
-                    case (.noCLI, _): Status(ok: false, text: "Needs whisper.cpp")
-                    }
-                }
-                LabeledContent("\(permissions.parakeetVariant().name) (local)") {
-                    switch (permissions.parakeetModel, permissions.parakeet) {
+                LabeledContent(permissions.variant().name) {
+                    switch (permissions.model, permissions.residency) {
                     case (.ready, .loading): Loading(text: "Loading…")
-                    case (.noModel, .loading): Loading(text: "Downloading \(permissions.parakeetVariant().size)…")
+                    case (.noModel, .loading): Loading(text: "Downloading \(permissions.variant().size)…")
                     case (_, .failed(let reason)): Failed(reason: reason, retry: reloadModel)
                     case (.ready, .ready): Status(ok: true, text: "Loaded")
                     case (.ready, _): Status(ok: true, text: "Downloaded")
@@ -217,129 +191,24 @@ struct SettingsView: View {
         // Every row shows without scrolling on a 13" screen.
         .fitsContent(max: 860)
         .frame(width: 480)
-        .task { keyFound = await Task.detached { APIKey.read() != nil }.value }
     }
 
     /// The one hint that matters most for the model in use.
     private var footer: String {
-        let local = dictation.settings.model == LocalWhisper.model
-        if let reason = (local ? permissions.whisper : Parakeet.models.contains(dictation.settings.model) ? permissions.parakeet : .off).error {
-            // The reason names the model: "Parakeet: The Internet connection appears to be offline."
+        if let reason = permissions.residency.error {
+            // The reason names the model: "Parakeet Ultra: The Internet connection appears to be offline."
             return "\(reason.trimmingCharacters(in: CharacterSet(charactersIn: "."))). Try Again loads it again."
         }
-        if local, permissions.localModel != .ready {
-            return "For the local model, run VoiceToText/tools/get-model.sh (whisper.cpp and 1.6 GB of model)."
+        if permissions.model != .ready {
+            let variant = permissions.variant()
+            return "\(variant.name) downloads once (\(variant.size)) when you pick it. A dictation waits for it, or tries again."
         }
-        let parakeet = Parakeet.Variant(model: dictation.settings.model)
-        if let parakeet, permissions.parakeetModel != .ready {
-            return "\(parakeet.name) downloads once (\(parakeet.size)) when you pick it. A dictation waits for it, or tries again."
-        }
-        if !local, parakeet == nil, keyFound == false { return "Add your key: secret set OPENAI_API_KEY -p openai --clip" }
+        if dictation.settings.model == Parakeet.unifiedEnglish { return "Unified English only hears English: pick Ultra for Spanish." }
         return "Accessibility lets VoiceToText paste. Without it, press ⌘V yourself."
     }
 
     static func languageName(_ code: String) -> String {
         code.isEmpty ? "Detect automatically" : Locale.current.localizedString(forLanguageCode: code)?.capitalized ?? code
-    }
-}
-
-/// Voice command mode: the switch and, while it is on, whether it hears and the phrases.
-private struct VoiceRows: View {
-    @Bindable var dictation: Dictation
-    let permissions: Permissions
-    let voice: VoiceControl
-    /// What is typed, by command. Saved as it changes, when it can be used.
-    @ViewState private var drafts: [VoiceCommand: String] = [:]
-
-    var body: some View {
-        @Bindable var voice = voice
-        Toggle(isOn: $dictation.settings.voiceCommands) {
-            Text("Voice Commands")
-            Text(caption)
-        }
-        if dictation.settings.voiceCommands {
-            // What stops it from listening, with the button that fixes it.
-            switch voice.status {
-            case .needsMicrophone:
-                LabeledContent("Microphone") {
-                    HStack(spacing: Space.sm) {
-                        Status(ok: false, text: "Not allowed")
-                        Button(permissions.fixTitle(.microphone)) { permissions.fix(.microphone) }
-                    }
-                }
-            case .failed(let reason):
-                LabeledContent("Speech model") { Failed(reason: reason, retry: voice.tryAgain) }
-            case .off, .preparing, .listening:
-                EmptyView()
-            }
-            DisclosureGroup(isExpanded: $voice.showsPhrases) {
-                ForEach(VoiceCommand.allCases, id: \.self) { command in
-                    TextField(Self.title(command), text: draft(command), prompt: Text(command == .cancel ? "None" : ""))
-                        .padding(.top, Space.sm)
-                }
-                if let problem {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
-                Text("Several phrases: separate them with commas. Say start alone, after a pause. Stop and cancel end what you say, and are left out of the text.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, Space.sm)
-            } label: {
-                LabeledContent("Phrases") {
-                    Text(summary).foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    /// Under the switch: what it does, or, while on, whether it hears.
-    private var caption: String {
-        guard dictation.settings.voiceCommands else { return "Say a phrase to start and stop. Keeps the microphone on." }
-        return switch voice.status {
-        case .listening: "Listening. The microphone stays on."
-        case .off, .preparing: "Getting the speech model…"
-        case .needsMicrophone: "Not listening: the microphone is not allowed."
-        case .failed: "Not listening: the speech model did not load."
-        }
-    }
-
-    /// The first way to start and to stop.
-    private var summary: String {
-        let phrases = dictation.settings.voicePhrases
-        return [phrases.start.first, phrases.stop.first].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    static func title(_ command: VoiceCommand) -> String {
-        switch command {
-        case .start: "Start"
-        case .stop: "Stop and Paste"
-        case .cancel: "Cancel"
-        }
-    }
-
-    /// What is typed, with the saved phrases under it.
-    private var typed: VoicePhrases {
-        var phrases = dictation.settings.voicePhrases
-        for (command, text) in drafts { phrases[command] = VoicePhrases.parse(text) }
-        return phrases
-    }
-
-    /// Why what is typed is not saved (the saved phrases stay in use).
-    private var problem: String? { typed.problem }
-
-    private func draft(_ command: VoiceCommand) -> Binding<String> {
-        Binding {
-            // The saved phrases, unless what is typed says something else (or can't be used yet).
-            let saved = dictation.settings.voicePhrases[command]
-            if let text = drafts[command], VoicePhrases.parse(text) == saved || typed.problem != nil { return text }
-            return VoicePhrases.list(saved)
-        } set: { text in
-            drafts[command] = text
-            let phrases = typed
-            if phrases.problem == nil, phrases != dictation.settings.voicePhrases { dictation.settings.voicePhrases = phrases }
-        }
     }
 }
 

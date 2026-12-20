@@ -22,7 +22,7 @@ enum SyntheticEvents {
     }
 }
 
-/// Accessibility (to paste), the microphone, and the local model, checked every second so
+/// Accessibility (to paste), the microphone, and the model, checked every second so
 /// Settings updates within 2 s of a change, without a restart.
 @Observable
 final class Permissions {
@@ -65,22 +65,18 @@ final class Permissions {
         case .accessibility: requestAccessibility()
         }
     }
-    /// Polled too, so Settings shows "Downloaded" once tools/get-model.sh finishes.
-    private(set) var localModel = LocalWhisper.status
-    /// Shows "Downloaded" once the selected Parakeet's first download finishes.
-    private(set) var parakeetModel = Parakeet.status
-    /// The Parakeet selected (Ultra when another model is): Services wires it.
-    @ObservationIgnored var parakeetVariant: () -> Parakeet.Variant = { .ultra }
-    /// Whether each local model is loaded, loading, or failed. Set by polling, and by the self-test.
-    var whisper = ModelResidency.off
-    var parakeet = ModelResidency.off
-    /// Where polling reads them: the live server and Parakeet (Services wires it).
-    @ObservationIgnored var residency: () -> (whisper: ModelResidency, parakeet: ModelResidency)? = { nil }
+    /// Shows "Downloaded" once the selected model's first download finishes.
+    private(set) var model = Parakeet.Status.noModel
+    /// The model selected: Services wires it.
+    @ObservationIgnored var variant: () -> Parakeet.Variant = { .ultra }
+    /// Whether it is loaded, loading, or failed. Set by polling, and by the self-test.
+    var residency = ModelResidency.off
+    /// Where polling reads it: the live model (Services wires it).
+    @ObservationIgnored var readResidency: (() -> ModelResidency)?
 
     /// While a dictation waits for its model to load (or download): what to say instead of "Transcribing…".
-    /// Only Parakeet: Whisper never waits for its server (whisper-cli takes over).
     func waiting(for model: String) -> String? {
-        guard let variant = Parakeet.Variant(model: model), parakeet == .loading else { return nil }
+        guard let variant = Parakeet.Variant(model: model), residency == .loading else { return nil }
         return variant.status == .ready ? "Loading \(variant.name)…" : "Downloading \(variant.name) (\(variant.size))…"
     }
     @ObservationIgnored private var timer: Timer?
@@ -101,14 +97,9 @@ final class Permissions {
         if trusted != accessibility { accessibility = trusted }
         if mic != microphone { microphone = mic }
         if changed { onChange() }
-        let local = LocalWhisper.status
-        if local != localModel { localModel = local }
-        let parakeet = parakeetVariant().status
-        if parakeet != parakeetModel { parakeetModel = parakeet }
-        if let loaded = residency() {
-            if loaded.whisper != whisper { whisper = loaded.whisper }
-            if loaded.parakeet != self.parakeet { self.parakeet = loaded.parakeet }
-        }
+        let status = variant().status
+        if status != model { model = status }
+        if let loaded = readResidency?(), loaded != residency { residency = loaded }
     }
 
     /// Asks for the microphone the first time; true when it may record.

@@ -4,7 +4,7 @@ import VoiceToTextKit
 
 /// Self-test for agents: runs the app's real functions with a fake mic, a
 /// fake transcriber, and a private pasteboard (never your clipboard, mic,
-/// or OpenAI account), on a test store. Prints PASS or FAIL per check and
+/// or model), on a test store. Prints PASS or FAIL per check and
 /// quits with exit code 0 or 1.
 ///   APP_STORE=/tmp/VoiceToText-self.store ~/Applications/VoiceToText.app/Contents/MacOS/VoiceToText --selftest
 /// (tools/selftest.sh does this.) Add a check for every story with logic.
@@ -36,7 +36,7 @@ enum SelfTest {
 
     private static func run(_ services: Services) async {
         let dictation = services.dictation
-        guard let recorder = dictation.recorder.base as? FakeRecorder,
+        guard let recorder = dictation.recorder as? FakeRecorder,
               let transcriber = dictation.transcriber as? FakeTranscriber else {
             check("the self-test runs with the fake mic and transcriber", false)
             return
@@ -120,10 +120,10 @@ enum SelfTest {
                 && paster.pasteboard.string(forType: .string) == nil)
 
         // S-006 Errors show, and the recording is kept for a retry.
-        transcriber.reply = .failure(TranscriptionError.api(status: 401, message: "Incorrect API key provided"))
+        transcriber.reply = .failure(TranscriptionError.local("Parakeet Ultra: offline"))
         try? await dictation.start()
         _ = try? await dictation.stop(paste: true)
-        check("S-006 an API error shows in the HUD", dictation.notice == .error("API error 401: Incorrect API key provided"))
+        check("S-006 a model error shows in the HUD", dictation.notice == .error("Parakeet Ultra: offline"))
         check("S-006 and goes back to ready, with a retry", dictation.state == .idle && dictation.canRetry
                 && FileManager.default.fileExists(atPath: store.recordingURL.path))
         transcriber.reply = .success("Second try worked.")
@@ -132,7 +132,7 @@ enum SelfTest {
                 && paster.last?.text == "Second try worked.")
 
         // A new start replaces the kept recording: no retry offered after it.
-        transcriber.reply = .failure(TranscriptionError.network("offline"))
+        transcriber.reply = .failure(TranscriptionError.local("offline"))
         try? await dictation.start()
         _ = try? await dictation.stop(paste: true)
         recorder.failure = RecorderError.silent(.seconds(10))
@@ -185,17 +185,21 @@ enum SelfTest {
 
         // S-007 Settings are saved and used.
         dictation.settings.language = "es"
-        dictation.settings.model = "gpt-4o-mini-transcribe"
+        dictation.settings.model = Parakeet.unifiedEnglish
         check("S-007 settings are saved", Store(directory: store.directory).loadSettings()
-                == DictationSettings(model: "gpt-4o-mini-transcribe", language: "es", sounds: true))
+                == DictationSettings(model: Parakeet.unifiedEnglish, language: "es", sounds: true))
         dictation.settings.sounds = false
         let plays = dictation.sounds.plays
         try? await dictation.start()
         _ = try? await dictation.stop(paste: false)
         check("S-007 with sounds off, no cue plays", dictation.sounds.plays == plays)
         check("S-007 the model and language go to the transcriber",
-              transcriber.calls.last?.model == "gpt-4o-mini-transcribe" && transcriber.calls.last?.language == "es")
+              transcriber.calls.last?.model == Parakeet.unifiedEnglish && transcriber.calls.last?.language == "es")
         dictation.settings = DictationSettings()
+        // Settings from an older version: a removed model or language falls back, the rest is kept.
+        let old = DictationSettings.decode(Data(#"{"model":"gpt-4o-transcribe","language":"fr","sounds":false,"voiceCommands":true}"#.utf8))
+        check("S-007 an older settings.json loads: removed models and languages fall back",
+              old == DictationSettings(model: Parakeet.model, language: "", sounds: false))
 
         // S-008 Agent commands, through the same router the socket uses.
         func agent(_ command: String, _ args: [String: String] = [:]) async -> JSONObject {
@@ -232,12 +236,14 @@ enum SelfTest {
         let listedEntries = listed?["entries"] as? [JSONObject]
         check("S-008 history list is newest first", listedEntries?.count == 2
                 && listedEntries?.first?["text"] as? String == "Said through the CLI." && listed?["total"] as? Int == dictation.history.count)
-        let badModel = await agent("settings update", ["model": "gpt-9", "sounds": "false"])
+        let badModel = await agent("settings update", ["model": "gpt-4o-transcribe", "sounds": "false"])
         check("S-008 a bad model changes no other setting",
               (badModel["error"] as? JSONObject)?["code"] as? String == "usage" && dictation.settings.sounds)
         let updated = result(await agent("settings update", ["language": "ES", "sounds": "false"]))
         check("S-008 settings update changes only what it is given",
               updated?["language"] as? String == "es" && dictation.settings.sounds == false && dictation.settings.model == Parakeet.model)
+        let french = await agent("settings update", ["language": "fr"])
+        check("S-008 a language other than en, es, or auto is refused", (french["error"] as? JSONObject)?["code"] as? String == "usage")
         _ = await agent("settings update", ["language": "auto", "sounds": "true"])
         check("S-008 language auto clears it", dictation.settings.languageCode == nil)
 
@@ -306,7 +312,7 @@ enum SelfTest {
 
         // S-012 The menu bar icon.
         let icon: StatusItem = services.statusItem
-        transcriber.reply = .failure(TranscriptionError.api(status: 500, message: "Server down"))
+        transcriber.reply = .failure(TranscriptionError.local("Server down"))
         try? await dictation.start()
         _ = try? await dictation.stop(paste: true)
         check("S-012 a failure flashes ✕, then leaves a dot", icon.symbolName == "xmark" && icon.hasFailureDot)
@@ -318,17 +324,12 @@ enum SelfTest {
         _ = try? await dictation.stop(paste: true)
         check("S-012 a good try after a failure has no dot", !icon.hasFailureDot && dictation.lastError == nil)
         await wait(1.5)
-        check("S-012 the icon shows by default, and a click opens the menu", icon.isShown && !icon.clickDictates)
-        let menuSettings = result(await agent("settings update", ["click-to-dictate": "true"]))
-        check("S-012 settings update turns on click to dictate",
-              menuSettings?["clickToDictate"] as? Bool == true && Store(directory: store.directory).loadSettings().clickToDictate)
-        check("S-012 a click dictates, and the idle icon still shows", icon.clickDictates && icon.isShown)
         try? await dictation.start()
         check("S-012 the icon shows while recording", icon.isShown)
         await dictation.cancel()
         await wait(1.5)
         check("S-012 and stays after it, so Settings is a click away", icon.isShown)
-        transcriber.reply = .failure(TranscriptionError.api(status: 500, message: "Server down"))
+        transcriber.reply = .failure(TranscriptionError.local("Server down"))
         try? await dictation.start()
         _ = try? await dictation.stop(paste: true)
         await wait(4.5)
@@ -336,8 +337,6 @@ enum SelfTest {
         icon.menuWillOpen(NSMenu())
         icon.menuDidClose(NSMenu())
         check("S-012 opening the menu clears the dot and keeps the icon", icon.isShown && !icon.hasFailureDot)
-        _ = await agent("settings update", ["click-to-dictate": "false"])
-        check("S-012 turned off: the menu is back and the icon shows", !icon.clickDictates && icon.isShown)
 
         // S-021 Pick the microphone.
         check("S-021 the microphone is the system's by default", dictation.settings.microphone.isEmpty
@@ -403,89 +402,44 @@ enum SelfTest {
         await dictation.cancel()
         services.settingsWindow.close()
 
-        // S-014 The local model: pieces are transcribed while you talk; key-up only sends the rest.
-        func tone(_ seconds: Double, _ amplitude: Float) -> [Float] {
-            (0..<Int(seconds * Double(WAV.rate))).map { amplitude * sin(Float($0) * 2 * .pi * 220 / Float(WAV.rate)) }
+        // S-017 From memory: the recorder's samples go to Parakeet at key-up, not the file.
+        func tone(_ seconds: Double) -> [Float] {
+            (0..<Int(seconds * 16_000)).map { 0.3 * sin(Float($0) * 2 * .pi * 220 / 16_000) }
         }
-        dictation.settings.model = LocalWhisper.model
-        dictation.settings.language = "es"
-        transcriber.resetPieces()
-        transcriber.pieceReply = .success("Una pieza.")
-        let filesBefore = transcriber.calls.count
-        try? await dictation.start()
-        check("S-014 the local model asks the mic for its audio as it arrives", recorder.streamed)
-        recorder.speak(tone(5, 0.3) + tone(1, 0.0005))
-        await wait(0.3)
-        check("S-014 a piece is transcribed during the dictation, in the chosen language",
-              transcriber.pieces.count == 1 && transcriber.pieces.first?.language == "es")
-        recorder.speak(tone(1, 0.3))
-        let streamed = result(await agent("stop"))
-        check("S-014 at key-up only the rest is sent, with the text before it as prompt, and no whole file",
-              transcriber.pieces.count == 2 && transcriber.pieces.last?.prompt == "Una pieza." && transcriber.calls.count == filesBefore
-                && streamed?["text"] as? String == "Una pieza. Una pieza." && streamed?["streamed"] as? Bool == true)
-        check("S-014 stop reports key-up to text in ms", (streamed?["latencyMs"] as? Int).map { $0 >= 0 && $0 < 1000 } == true)
-
-        transcriber.pieceReply = .failure(TranscriptionError.local("whisper-server: gone"))
-        transcriber.reply = .success("The whole file.")
-        try? await dictation.start()
-        recorder.speak(tone(5, 0.3) + tone(1, 0.0005))
-        await wait(0.3)
-        check("S-014 a failed piece falls back to the whole file", (try? await dictation.stop(paste: false)) == "The whole file."
-                && transcriber.calls.count == filesBefore + 1)
-
-        transcriber.isReady = false
-        try? await dictation.start()
-        check("S-014 with the server not loaded yet, nothing streams", !recorder.streamed)
-        _ = try? await dictation.stop(paste: false)
-        transcriber.isReady = true
-        dictation.settings.model = "gpt-4o-transcribe"
-        try? await dictation.start()
-        check("S-014 OpenAI models never stream", !recorder.streamed)
-        await dictation.cancel()
-        transcriber.pieceReply = .success("Piece.")
-
-        // S-016 Parakeet: the whole dictation at key-up (no pieces), with its model id and the language as a hint.
         let beforeParakeet = dictation.settings
-        dictation.settings.model = Parakeet.model
         dictation.settings.language = "es"
         transcriber.reply = .success("Desde Parakeet.")
-        // S-017 From memory: the recorder's samples go to Parakeet at key-up, not the file.
         transcriber.sampleReply = .success("Desde la memoria.")
         let filesBeforeMemory = transcriber.calls.count
-        transcriber.resetPieces()
         try? await dictation.start()
-        check("S-017 Parakeet asks the mic for its audio as it arrives, and nothing streams to Whisper",
-              recorder.streamed && transcriber.pieces.isEmpty)
-        recorder.speak(tone(recorder.duration, 0.3))
+        recorder.speak(tone(recorder.duration))
         let memory = result(await agent("stop"))
         check("S-017 at key-up all the samples go to Parakeet in the chosen language, and the file is not read",
               memory?["text"] as? String == "Desde la memoria." && memory?["inMemory"] as? Bool == true
-                && transcriber.sampleCalls.last?.count == Int(recorder.duration * Double(WAV.rate))
+                && transcriber.sampleCalls.last?.count == Int(recorder.duration * 16_000)
                 && transcriber.sampleCalls.last?.language == "es" && transcriber.calls.count == filesBeforeMemory)
+        check("S-017 stop reports key-up to text in ms", (memory?["latencyMs"] as? Int).map { $0 >= 0 && $0 < 1000 } == true)
         try? await dictation.start()
-        recorder.speak(tone(recorder.duration / 3, 0.3))
+        recorder.speak(tone(recorder.duration / 3))
         check("S-017 with samples missing (a mic that dropped out) the whole file goes instead",
               (try? await dictation.stop(paste: false)) == "Desde Parakeet." && !dictation.lastInMemory
                 && transcriber.calls.last?.model == Parakeet.model && transcriber.calls.last?.language == "es")
         transcriber.sampleReply = .failure(TranscriptionError.local("Parakeet: gone"))
         let memoryCalls = transcriber.sampleCalls.count
         try? await dictation.start()
-        recorder.speak(tone(recorder.duration, 0.3))
+        recorder.speak(tone(recorder.duration))
         check("S-017 a failure from memory falls back to the file",
               (try? await dictation.stop(paste: false)) == "Desde Parakeet." && transcriber.sampleCalls.count == memoryCalls + 1
                 && transcriber.calls.count == filesBeforeMemory + 2 && !dictation.lastInMemory)
         transcriber.sampleReply = .success("Desde la memoria.")
         try? await dictation.start()
-        recorder.speak(tone(recorder.duration, 0.3))
-        dictation.settings.model = "gpt-4o-transcribe"
-        let switched = try? await dictation.stop(paste: false)
-        check("S-017 a model picked during the dictation gets it, not Parakeet from memory",
-              switched == "Desde Parakeet." && transcriber.calls.last?.model == "gpt-4o-transcribe"
-                && transcriber.sampleCalls.count == memoryCalls + 1)
-        dictation.settings.model = Parakeet.model
-        check("S-016 Settings and the CLI offer Parakeet by name",
-              DictationSettings.models.contains(Parakeet.model)
-                && DictationSettings.modelName(Parakeet.model).hasPrefix("Parakeet"))
+        recorder.speak(tone(recorder.duration))
+        dictation.settings.model = Parakeet.unifiedEnglish
+        _ = try? await dictation.stop(paste: false)
+        check("S-017 a model picked during the dictation gets it", transcriber.sampleCalls.last?.model == Parakeet.unifiedEnglish)
+        check("S-016 Settings and the CLI offer both Parakeet models by name",
+              DictationSettings.models == [Parakeet.model, Parakeet.unifiedEnglish]
+                && DictationSettings.modelName(Parakeet.unifiedEnglish).contains("English only"))
         transcriber.reply = .success("Hello from the fake transcriber.")
         dictation.settings = beforeParakeet
 
@@ -591,7 +545,7 @@ enum SelfTest {
         let retriedByAgent = result(await agent("retry"))
         check("vtt retry sends it again", retriedByAgent?["text"] as? String == "Sent again." && dictation.retryable == nil)
         // A dropped file that failed: Retry sends that file, not the last recording.
-        transcriber.reply = .failure(TranscriptionError.network("offline"))
+        transcriber.reply = .failure(TranscriptionError.local("offline"))
         _ = try? await dictation.transcribeDropped(droppedFile)
         let afterDrop = NSMenu()
         icon.menuNeedsUpdate(afterDrop)
@@ -606,14 +560,14 @@ enum SelfTest {
         // Waiting for Parakeet's download: the menu and status say so, and the menu can cancel.
         let settingsBeforeWait = dictation.settings
         dictation.settings.model = Parakeet.model
-        permissions.parakeet = .loading
+        permissions.residency = .loading
         transcriber.delay = .seconds(1)
         try? await dictation.start()
         let downloading = Task { try? await dictation.stop(paste: false) }
         await wait(0.2)
         let waitMenu = NSMenu()
         icon.menuNeedsUpdate(waitMenu)
-        let expectedWait = Parakeet.status == .ready ? "Loading Parakeet Ultra…" : "Downloading Parakeet Ultra (610 MB)…"
+        let expectedWait = Parakeet.Variant.ultra.status == .ready ? "Loading Parakeet Ultra…" : "Downloading Parakeet Ultra (610 MB)…"
         check("while Parakeet loads, the menu says so instead of Transcribing, and offers Cancel",
               waitMenu.items.contains { $0.title == expectedWait } && waitMenu.items.contains { $0.title == "Cancel Transcription" })
         check("and status says what it waits for", result(await agent("status"))?["waiting"] as? String == expectedWait)
@@ -627,213 +581,28 @@ enum SelfTest {
         check("Parakeet Unified English, while it loads, says its own name", permissions.waiting(for: Parakeet.unifiedEnglish) == unifiedWait
               && (unifiedStatus?["models"] as? JSONObject)?[Parakeet.unifiedEnglish] != nil)
         dictation.settings.model = Parakeet.model
-        permissions.parakeet = .failed("Parakeet: offline")
+        permissions.residency = .failed("Parakeet: offline")
         let models = result(await agent("status"))?["models"] as? JSONObject
         check("a model that did not load says why in status",
               (models?[Parakeet.model] as? JSONObject)?["error"] as? String == "Parakeet: offline"
                 && (models?[Parakeet.model] as? JSONObject)?["residency"] as? String == "failed")
-        permissions.parakeet = .off
+        permissions.residency = .off
         transcriber.delay = .milliseconds(100)
         transcriber.reply = .success("Hello from the fake transcriber.")
         dictation.settings = settingsBeforeWait
         await wait(1.5)
 
-        // S-015 One click between Spanish and English in the menu.
+        // S-015 One click between the languages in the menu: detect, English, Spanish.
         let languages = NSMenu()
         icon.menuNeedsUpdate(languages)
-        func languageItem(_ title: String) -> NSMenuItem? { languages.items.first { $0.title == title } }
-        let english = languageItem(SettingsView.languageName("en"))
-        check("S-015 the menu lists Español and English, the current one ticked",
-              languageItem(SettingsView.languageName("es"))?.state == .on && english?.state == .off)
-        english.map { _ = ($0.target as? NSObject)?.perform($0.action) }
+        func languageItem(_ code: String) -> NSMenuItem? { languages.items.first { $0.title == SettingsView.languageName(code) } }
+        check("S-015 the menu lists Detect, English, and Español, the current one ticked",
+              languageItem("")?.state == .on && languageItem("en")?.state == .off && languageItem("es")?.state == .off
+                && languageItem("fr") == nil)
+        languageItem("en").map { _ = ($0.target as? NSObject)?.perform($0.action) }
         check("S-015 a click switches the language and saves it",
               dictation.settings.language == "en" && Store(directory: store.directory).loadSettings().language == "en")
-        dictation.settings.language = "fr"
-        icon.menuNeedsUpdate(languages)
-        check("S-015 another language from Settings shows too, ticked", languageItem(SettingsView.languageName("fr"))?.state == .on)
         dictation.settings = DictationSettings()
-
-        // S-020 Voice command mode: off unless turned on; one phrase starts, another stops, and neither is in the text.
-        let voice = services.voice
-        if let ears = voice.source as? FakeVoiceMic, let recognizer = voice.recognizer as? FakeRecognizer {
-            let said = FakeVoiceMic.speech(seconds: 1)
-            let pause = [Float](repeating: 0, count: WAV.rate)
-            func voiceStatus() async -> JSONObject? { result(await agent("status"))?["voice"] as? JSONObject }
-            recorder.startDelay = .milliseconds(50)
-            recorder.failure = nil
-            transcriber.delay = .milliseconds(50)
-            check("S-020 voice commands are off by default, and the microphone is left alone",
-                  !voice.isEnabled && voice.status == .off && !ears.isOpen && ears.opens == 0)
-            let offCommand = await voice.hear("Start dictation")
-            check("S-020 while off, a phrase does nothing", offCommand == nil && dictation.state == .idle)
-            recognizer.prepareDelay = .milliseconds(300)
-            dictation.settings.voiceCommands = true
-            await wait(0.1)
-            check("S-020 turning it on gets the speech model first", voice.status == .preparing && !ears.isOpen)
-            await wait(0.5)
-            check("S-020 then it listens, with the idle microphone open", voice.status == .listening && ears.isOpen
-                    && voice.locales == ["en-US"] && recognizer.prepared == [["en-US"]])
-            check("S-020 the switch is saved", Store(directory: store.directory).loadSettings().voiceCommands)
-            var reported = await voiceStatus()
-            check("S-020 status shows it on, listening, its permission and its phrases",
-                  reported?["enabled"] as? Bool == true && reported?["listening"] as? Bool == true
-                    && reported?["status"] as? String == "listening" && reported?["permission"] as? String == "notNeeded"
-                    && (reported?["phrases"] as? JSONObject)?["stop"] as? [String] == VoicePhrases.standard.stop)
-            let voiceMenu = NSMenu()
-            icon.menuNeedsUpdate(voiceMenu)
-            let voiceItem = voiceMenu.items.first { $0.title == "Voice Commands" }
-            check("S-020 the menu ticks Voice Commands and lists the phrases",
-                  voiceItem?.state == .on && voiceItem?.toolTip?.contains("empezar dictado") == true)
-
-            // Idle: only the phrase alone, after a pause.
-            recognizer.reply = "I told him to start dictation tomorrow."
-            _ = await ears.play(said, realTime: false)
-            await wait(0.2)
-            check("S-020 normal speech with the words in it starts nothing",
-                  voice.checked == 1 && voice.lastCommand == nil && dictation.state == .idle)
-            let clips = recognizer.clips.count
-            _ = await ears.play(FakeVoiceMic.speech(seconds: 6), realTime: false)
-            await wait(0.2)
-            check("S-020 a long stretch of talk is not even recognized", recognizer.clips.count == clips)
-            recognizer.reply = "Start dictation."
-            _ = await ears.play(said, realTime: false)
-            await wait(0.4)
-            check("S-020 the start phrase alone starts a dictation, as the shortcut does",
-                  dictation.state.name == "recording" && services.hud.isVisible && services.statusItem.symbolName == "level"
-                    && dictation.sounds.lastCue == .start)
-            check("S-020 the listener let go of the microphone, and hears the recorder's audio",
-                  !ears.isOpen && recorder.isRecording && recorder.streamed && voice.status == .listening)
-            reported = await voiceStatus()
-            let lastCommand = reported?["lastCommand"] as? JSONObject
-            check("S-020 status has the last command heard",
-                  lastCommand?["command"] as? String == "start" && lastCommand?["phrase"] as? String == "start dictation"
-                    && lastCommand?["acted"] as? Bool == true)
-
-            // Recording: the stop phrase at the end of what is said.
-            recognizer.reply = "And then you start dictation."
-            recorder.speak(said + pause)
-            await wait(0.2)
-            check("S-020 the start phrase said while recording changes nothing", dictation.state.name == "recording")
-            recognizer.reply = "Stop dictation is what I say at the end."
-            recorder.speak(said + pause)
-            await wait(0.2)
-            check("S-020 the stop phrase in the middle of a sentence does not stop", dictation.state.name == "recording")
-            recognizer.reply = "Move our sync to Thursday at 4. Stop dictation."
-            transcriber.sampleReply = .success("Move our sync to Thursday at 4. Stop dictation.")
-            recorder.speak(said + pause)
-            await wait(0.5)
-            check("S-020 the stop phrase stops and pastes, without the phrase",
-                  paster.last?.text == "Move our sync to Thursday at 4." && paster.last?.pasted == true
-                    && dictation.state == .idle && dictation.notice == .pasted && dictation.sounds.lastCue == .stop)
-            check("S-020 history has the text without the command", dictation.history.last?.text == "Move our sync to Thursday at 4.")
-            await wait(0.3)
-            check("S-020 back to idle it takes the microphone again", ears.isOpen && voice.status == .listening)
-
-            // Cancel by voice, in Spanish.
-            let kept = dictation.history.count
-            recognizer.reply = "Start dictation."
-            _ = await ears.play(said, realTime: false)
-            await wait(0.4)
-            recognizer.reply = "No, olvídalo. ¡Cancelar dictado!"
-            recorder.speak(said + pause)
-            await wait(0.4)
-            check("S-020 the cancel phrase throws the recording away",
-                  dictation.state == .idle && dictation.notice == .canceled && dictation.history.count == kept
-                    && !recorder.isRecording && voice.lastCommand?.command == .cancel)
-
-            // The shortcut and the voice live together.
-            await wait(0.3)
-            await dictation.toggle()
-            check("S-020 the shortcut still starts, and takes the microphone from the listener",
-                  dictation.state.name == "recording" && !ears.isOpen)
-            let again = await voice.hear("Start dictation.")
-            check("S-020 a start phrase during a shortcut's dictation is ignored", again == nil && dictation.state.name == "recording")
-            transcriber.reply = .success("It ends with stop dictation.")
-            transcriber.sampleReply = .success("It ends with stop dictation.")
-            await dictation.toggle()
-            check("S-020 stopped with the shortcut, the words stay as dictated", paster.last?.text == "It ends with stop dictation.")
-            await dictation.toggle()
-            recognizer.reply = "Thanks. Terminar dictado."
-            transcriber.reply = .success("Thanks. Terminar dictado.")
-            transcriber.sampleReply = .success("Thanks. Terminar dictado.")
-            recorder.speak(said + pause)
-            await wait(0.5)
-            check("S-020 a dictation started with the shortcut stops by voice", paster.last?.text == "Thanks." && dictation.state == .idle)
-
-            // From the CLI, with no audio: vtt voice say.
-            let started = result(await agent("voice say", ["text": "Empezar dictado"]))
-            check("S-020 vtt voice say starts as if heard",
-                  started?["command"] as? String == "start" && started?["acted"] as? Bool == true && started?["state"] as? String == "recording")
-            transcriber.reply = .failure(TranscriptionError.network("offline"))
-            transcriber.sampleReply = .failure(TranscriptionError.network("offline"))
-            let stopped = result(await agent("voice say", ["text": "That is all. Stop dictation."]))
-            check("S-020 a voice stop that fails is kept for Retry", stopped?["command"] as? String == "stop" && dictation.canRetry)
-            transcriber.reply = .success("That is all. Stop dictation.")
-            let retried = try? await dictation.retry(paste: true)
-            check("S-020 and Retry leaves the stop phrase out too", retried == "That is all.")
-            let nothing = result(await agent("voice say", ["text": "Stop dictation"]))
-            check("S-020 a stop phrase with nothing recording does nothing",
-                  nothing?["command"] as? String == "stop" && nothing?["acted"] as? Bool == false && dictation.state == .idle)
-
-            // The phrases are the person's.
-            let custom = result(await agent("settings update", ["voice-start": "hola dictado, hey dictation"]))
-            check("S-020 the phrases change from the CLI and are saved",
-                  (custom?["voicePhrases"] as? JSONObject)?["start"] as? [String] == ["hola dictado", "hey dictation"]
-                    && Store(directory: store.directory).loadSettings().voicePhrases.start == ["hola dictado", "hey dictation"])
-            let old = await voice.hear("Start dictation")
-            let new = await voice.hear("¡Hola, dictado!")
-            check("S-020 the new phrase starts, the old one does not", old == nil && new?.acted == true && dictation.state.name == "recording")
-            await dictation.cancel()
-            let oneWord = await agent("settings update", ["voice-stop": "stop"])
-            check("S-020 a one-word phrase is refused",
-                  (oneWord["error"] as? JSONObject)?["code"] as? String == "usage" && dictation.settings.voicePhrases.stop == VoicePhrases.standard.stop)
-
-            // The microphone not allowed: it says so and does not pretend.
-            ears.usesMicrophone = true
-            permissions.microphone = .denied
-            await voice.sync().value
-            reported = await voiceStatus()
-            check("S-020 with the microphone denied it does not listen, and says why",
-                  voice.status == .needsMicrophone && !ears.isOpen && reported?["listening"] as? Bool == false
-                    && reported?["permission"] as? String == "denied" && permissions.fixTitle(.microphone) == "Open Settings")
-            let deaf = await agent("voice say", ["text": "Start dictation"])
-            check("S-020 and vtt voice say answers that it is not listening", (deaf["error"] as? JSONObject)?["code"] as? String == "invalid")
-            permissions.microphone = .granted
-            await voice.sync().value
-            check("S-020 allowed again, it listens", voice.status == .listening && ears.isOpen)
-            ears.usesMicrophone = false
-
-            // Another language needs its speech model; a failed download shows, and Try Again gets it.
-            recognizer.prepareDelay = .zero
-            recognizer.prepareFailure = TranscriptionError.network("offline")
-            dictation.settings.language = "es"
-            await wait(0.3)
-            reported = await voiceStatus()
-            check("S-020 a speech model that did not download stops the listening and says why",
-                  voice.status == .failed("Speech model: Request failed: offline") && !ears.isOpen
-                    && (reported?["error"] as? String)?.contains("offline") == true, "\(voice.status)")
-            recognizer.prepareFailure = nil
-            voice.tryAgain()
-            await wait(0.3)
-            check("S-020 Try Again gets it: Spanish and English", voice.status == .listening && voice.locales == ["es-ES", "en-US"] && ears.isOpen)
-
-            // Off: the microphone is released at once.
-            let opensBefore = ears.opens
-            dictation.settings.voiceCommands = false
-            await wait(0.1)
-            let stillPlays = await ears.play(said, realTime: false)
-            check("S-020 turning it off releases the microphone at once and hears nothing",
-                  voice.status == .off && !ears.isOpen && !stillPlays && ears.opens == opensBefore)
-            try? await dictation.start()
-            check("S-020 off, the recorder's audio is not listened to", dictation.state.name == "recording" && voice.ear.mode == .off)
-            await dictation.cancel()
-            transcriber.reply = .success("Hello from the fake transcriber.")
-            transcriber.sampleReply = .success("From memory.")
-            dictation.settings = DictationSettings()
-            await wait(1.5)
-        } else {
-            check("S-020 the self-test runs with the fake listener", false)
-        }
 
         // Every SF Symbol the app uses exists.
         let symbols = ["waveform", "mic", "mic.fill", "checkmark", "xmark", "checkmark.circle.fill", "doc.on.clipboard", "ear",

@@ -3,9 +3,8 @@ import Foundation
 /// The app binary is also its CLI. With a command after it, it runs that
 /// command against the running app and exits; without one, it opens the app.
 ///   vtt help                         every command, with examples
-///   vtt items add --title "Milk"     run one command
-///   vtt items list --json            one JSON object on stdout
-///   vtt mcp                          an MCP server on stdin and stdout
+///   vtt status                       run one command
+///   vtt history list --json          one JSON object on stdout
 /// Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 app not running.
 enum AgentCLI {
     /// nil when the app should open normally.
@@ -21,16 +20,13 @@ enum AgentCLI {
         do {
             switch first {
             case "help", "--help", "-h":
-                return help(words.dropFirst().filter { $0 != "--json" }, json: json)
+                return help(words.dropFirst().filter { $0 != "--json" })
             case "--version", "version":
                 // Through the ~/.local/bin link, Bundle.main cannot find Info.plist. Follow the link.
                 let executable = AgentBinary.url
                 let plist = executable.deletingLastPathComponent().deletingLastPathComponent().appending(path: "Info.plist")
                 let version = NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String ?? "dev"
                 print(json ? JSON.string(["version": version]) : "vtt \(version)")
-                return 0
-            case "mcp":
-                AgentMCP.serve()
                 return 0
             default:
                 return try run(words, json: json)
@@ -96,7 +92,6 @@ enum AgentCLI {
             }
             if word.hasPrefix("--") {
                 let name = String(word.dropFirst(2))
-                if name == "yes", command.destructive { values["yes"] = "true"; index += 1; continue }
                 guard let param = command.params.first(where: { $0.name == name }) else {
                     throw AgentError.usage("\(command.name) has no option --\(name). Run `vtt \(command.name) --help`")
                 }
@@ -132,11 +127,7 @@ enum AgentCLI {
 
     // MARK: Help
 
-    private static func help(_ words: [String], json: Bool) -> Int32 {
-        if json {
-            print(JSON.string(["commands": AgentCommands.all.map(schema)]))
-            return 0
-        }
+    private static func help(_ words: [String]) -> Int32 {
         let name = words.joined(separator: " ")
         if let command = AgentCommands.all.first(where: { $0.name == name }) {
             print(usage(command))
@@ -147,7 +138,7 @@ enum AgentCLI {
         for command in AgentCommands.all {
             lines.append("  " + command.name.padding(toLength: width, withPad: " ", startingAt: 0) + command.summary)
         }
-        lines += ["", "More: vtt help <command>, vtt help --json (every command as a schema).",
+        lines += ["", "More: vtt help <command>.",
                   "Exit codes: 0 ok, 1 error, 2 usage, 3 not found, 4 app not running."]
         print(lines.joined(separator: "\n"))
         return 0
@@ -157,28 +148,13 @@ enum AgentCLI {
         var lines = ["\(command.summary)", "", "  vtt \(command.name)" + command.params.map { param in
             let shown = param.positional ? "<\(param.name)>" : param.kind == .boolean ? "--\(param.name)" : "--\(param.name) <\(param.kind.rawValue)>"
             return " " + (param.required ? shown : "[\(shown)]")
-        }.joined() + (command.destructive ? " [--yes]" : "")]
+        }.joined()]
         if !command.params.isEmpty { lines.append("") }
         for param in command.params {
             lines.append("  " + (param.positional ? param.name : "--" + param.name).padding(toLength: 14, withPad: " ", startingAt: 0) + param.help)
         }
-        if command.destructive { lines.append("  --yes         do it. Without --yes it only shows what it would change") }
         lines += ["", "Example: \(command.example)"]
         return lines.joined(separator: "\n")
-    }
-
-    static func schema(_ command: AgentCommand) -> JSONObject {
-        var properties: JSONObject = [:]
-        for param in command.params {
-            properties[param.name] = ["type": param.kind.rawValue, "description": param.help]
-        }
-        if command.destructive {
-            properties["yes"] = ["type": "boolean", "description": "Do it. Without yes it only shows what it would change."]
-        }
-        return ["name": command.name, "description": command.summary + " Example: " + command.example,
-                "readOnly": command.readOnly, "destructive": command.destructive,
-                "inputSchema": ["type": "object", "properties": properties,
-                                "required": command.params.filter(\.required).map(\.name)]]
     }
 
     // MARK: Output
