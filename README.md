@@ -173,7 +173,7 @@ tools/snap.sh          # screenshots of every pill state and Settings, light and
 ```
 
 Architecture, checks and design rules are in [`VoiceToText/README.md`](VoiceToText/README.md) and
-[`VoiceToText/CLAUDE.md`](VoiceToText/CLAUDE.md). The user stories are in
+[`VoiceToText/AGENTS.md`](VoiceToText/AGENTS.md). The user stories are in
 [`VoiceToText/docs/STORIES.md`](VoiceToText/docs/STORIES.md).
 
 ## Legacy: Hammerspoon + bash version
